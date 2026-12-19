@@ -1,18 +1,37 @@
 use super::*;
 
+use std::fs;
+
 use crate::game::DEFAULT_ITERS;
 use crate::ui::config::{
-    COMPARE_FIELD_IDS, CONNECT_FIELD_IDS, DEFAULT_COMPARE_GAMES, DEFAULT_LISTEN, TUNE_FIELD_IDS,
+    COMPARE_FIELD_IDS, CONNECT_FIELD_IDS, DEFAULT_COMPARE_GAMES, DEFAULT_ENGINES_DIR,
+    DEFAULT_LISTEN, TUNE_FIELD_IDS,
 };
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
 fn test_dashboard() -> Dashboard {
-    Dashboard::new(
-        TuiConfig::default(),
-        None,
-        PathBuf::from("/tmp/haipa_engine"),
-    )
+    Dashboard::new(TuiConfig::default(), None, None)
+}
+
+#[cfg(unix)]
+fn write_executable(dir: &std::path::Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, b"engine").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn write_executable(dir: &std::path::Path, name: &str) {
+    fs::write(dir.join(name), b"engine").unwrap();
+}
+
+fn engines_config(dir: &std::path::Path) -> TuiConfig {
+    TuiConfig {
+        engines_dir: dir.to_string_lossy().into_owned(),
+        ..TuiConfig::default()
+    }
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -53,19 +72,28 @@ fn buffer_text(buffer: &Buffer) -> String {
 
 #[test]
 fn field_definitions_match_config_field_ids() {
+    assert_eq!(TUNE_FIELDS[0].id, "engines_dir");
+    assert_eq!(TUNE_FIELDS[1].id, "engine");
+    assert_eq!(COMPARE_FIELDS[0].id, "engines_dir");
+    assert_eq!(COMPARE_FIELDS[1].id, "engine");
+    assert_eq!(CONNECT_FIELDS[0].id, "engines_dir");
+    assert_eq!(CONNECT_FIELDS[1].id, "engine");
     assert_eq!(
-        TUNE_FIELDS.iter().map(|field| field.id).collect::<Vec<_>>(),
+        TUNE_FIELDS[2..]
+            .iter()
+            .map(|field| field.id)
+            .collect::<Vec<_>>(),
         TUNE_FIELD_IDS
     );
     assert_eq!(
-        COMPARE_FIELDS
+        COMPARE_FIELDS[2..]
             .iter()
             .map(|field| field.id)
             .collect::<Vec<_>>(),
         COMPARE_FIELD_IDS
     );
     assert_eq!(
-        CONNECT_FIELDS
+        CONNECT_FIELDS[2..]
             .iter()
             .map(|field| field.id)
             .collect::<Vec<_>>(),
@@ -76,11 +104,16 @@ fn field_definitions_match_config_field_ids() {
         for field in page_fields(page) {
             let text = field_value(&config, page, field.id);
             assert_ne!(field.label, "");
+            assert!(!field.hint.is_empty());
             if field.kind == FieldKind::Toggle {
                 assert!(text == "yes" || text == "no");
             }
         }
     }
+    assert_eq!(
+        field_value(&config, Page::Tune, "engines_dir"),
+        DEFAULT_ENGINES_DIR
+    );
     assert_eq!(field_value(&config, Page::Tune, "position_start"), "0.3");
     assert_eq!(
         field_value(&config, Page::Connect, "address"),
@@ -99,15 +132,15 @@ fn page_switching_resets_focus_and_scroll() {
     app.scroll = 3;
     assert_eq!(app.page, Page::Tune);
     assert_eq!(press_char(&mut app, '2'), SetupAction::None);
-    assert_eq!(app.page, Page::Compare);
+    assert_eq!(app.page, Page::Connect);
     assert_eq!(app.focus, 0);
     assert_eq!(app.scroll, 0);
     assert_eq!(press_char(&mut app, '3'), SetupAction::None);
-    assert_eq!(app.page, Page::Connect);
+    assert_eq!(app.page, Page::Compare);
     assert_eq!(press(&mut app, KeyCode::Tab), SetupAction::None);
     assert_eq!(app.page, Page::Tune);
     assert_eq!(press(&mut app, KeyCode::BackTab), SetupAction::None);
-    assert_eq!(app.page, Page::Connect);
+    assert_eq!(app.page, Page::Compare);
     assert_eq!(press_char(&mut app, '1'), SetupAction::None);
     assert_eq!(app.page, Page::Tune);
 }
@@ -130,8 +163,8 @@ fn focus_navigation_wraps_and_keeps_focus_visible() {
     for _ in 0..5 {
         press(&mut app, KeyCode::Up);
     }
-    assert_eq!(app.focus, 14);
-    assert_eq!(app.scroll, 11);
+    assert_eq!(app.focus, 16);
+    assert_eq!(app.scroll, 13);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.focus, 0);
     assert_eq!(app.scroll, 0);
@@ -142,7 +175,9 @@ fn editing_text_commits_cancels_and_deletes() {
     let mut app = test_dashboard();
     assert_eq!(press(&mut app, KeyCode::Down), SetupAction::None);
     assert_eq!(press(&mut app, KeyCode::Down), SetupAction::None);
-    assert_eq!(app.focus, 2);
+    assert_eq!(press(&mut app, KeyCode::Down), SetupAction::None);
+    assert_eq!(press(&mut app, KeyCode::Down), SetupAction::None);
+    assert_eq!(app.focus, 4);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.editing.as_ref().unwrap().buffer, "8");
     press(&mut app, KeyCode::Backspace);
@@ -172,6 +207,7 @@ fn editing_text_commits_cancels_and_deletes() {
 #[test]
 fn optional_and_float_fields_parse_and_keep_defaults() {
     let mut app = test_dashboard();
+    app.focus = 2;
     press(&mut app, KeyCode::Enter);
     press_char(&mut app, '4');
     press_char(&mut app, '2');
@@ -182,7 +218,7 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
     press(&mut app, KeyCode::Backspace);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.config.tune.threads, None);
-    app.focus = 7;
+    app.focus = 9;
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.editing.as_ref().unwrap().buffer, "0.3");
     for _ in 0..3 {
@@ -208,7 +244,7 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
 #[test]
 fn q_r_and_question_mark_are_text_while_editing() {
     let mut app = test_dashboard();
-    app.focus = 5;
+    app.focus = 7;
     press(&mut app, KeyCode::Enter);
     assert_eq!(press_char(&mut app, 'q'), SetupAction::None);
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
@@ -227,7 +263,7 @@ fn q_r_and_question_mark_are_text_while_editing() {
 #[test]
 fn toggles_platforms_and_ctrl_s_save_action() {
     let mut app = test_dashboard();
-    app.focus = 10;
+    app.focus = 12;
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.config.tune.platform, Platform::Botris);
     press(&mut app, KeyCode::Right);
@@ -237,7 +273,7 @@ fn toggles_platforms_and_ctrl_s_save_action() {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
     assert_eq!(app.config.tune.platform, Platform::Toj);
-    app.focus = 11;
+    app.focus = 13;
     press(&mut app, KeyCode::Enter);
     assert!(app.config.tune.serve);
     press_char(&mut app, ' ');
@@ -254,6 +290,7 @@ fn toggles_platforms_and_ctrl_s_save_action() {
 #[test]
 fn ctrl_s_while_editing_commits_and_returns_save() {
     let mut app = test_dashboard();
+    app.focus = 2;
     press(&mut app, KeyCode::Enter);
     press_char(&mut app, '7');
     assert_eq!(app.handle_setup_key(&ctrl('s')), SetupAction::Save);
@@ -287,22 +324,7 @@ fn run_key_validates_the_active_page_before_starting() {
         status.text
     );
     press_char(&mut app, '2');
-    app.config.compare.games = 0;
-    app.config.compare.reserve = Some(2);
-    assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
-    assert!(app
-        .status
-        .as_ref()
-        .unwrap()
-        .text
-        .contains("games: must be at least 1"));
-    assert!(app
-        .status
-        .as_ref()
-        .unwrap()
-        .text
-        .contains("reserve: requires listen"));
-    press_char(&mut app, '3');
+    assert_eq!(app.page, Page::Connect);
     app.config.connect.address = "bad".to_string();
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
     assert!(app.status.as_ref().unwrap().text.contains("address"));
@@ -312,14 +334,39 @@ fn run_key_validates_the_active_page_before_starting() {
         press(&mut app, KeyCode::F(5)),
         SetupAction::Start(Page::Connect)
     );
+    press_char(&mut app, '3');
+    assert_eq!(app.page, Page::Compare);
+    app.config.compare.games = 0;
+    app.config.compare.reserve = Some(2);
+    assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
+    let status = app.status.as_ref().unwrap();
+    assert!(status.text.contains("cannot start"), "{}", status.text);
+    assert!(
+        status.text.contains("games: must be at least 1"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status.text.contains("reserve: requires listen"),
+        "{}",
+        status.text
+    );
+    app.config.compare.games = 128;
+    app.config.compare.reserve = None;
+    assert_eq!(press_char(&mut app, 'r'), SetupAction::Start(Page::Compare));
 }
 
 #[test]
 fn render_setup_shows_tabs_warning_status_and_help_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    write_executable(dir.path(), "alpha");
+    write_executable(dir.path(), "beta");
+    let mut config = engines_config(dir.path());
+    config.engine = "beta".to_string();
     let mut app = Dashboard::new(
-        TuiConfig::default(),
+        config,
         Some("old preferences were migrated".to_string()),
-        PathBuf::from("/opt/haipa_engine"),
+        None,
     );
     app.set_status(
         StatusKind::Error,
@@ -329,13 +376,23 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
     let text = buffer_text(&buffer);
     assert!(text.contains("haipa-tune"), "{text}");
     assert!(text.contains("[1 Tune]"), "{text}");
-    assert!(text.contains("2 Compare"), "{text}");
-    assert!(text.contains("3 Connect"), "{text}");
-    assert!(text.contains("engine: /opt/haipa_engine"), "{text}");
+    assert!(text.contains("2 Connect"), "{text}");
+    assert!(text.contains("3 Compare"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "engine: {} (engines)",
+            dir.path().join("beta").display()
+        )),
+        "{text}"
+    );
     assert!(text.contains("Tune settings"), "{text}");
+    assert!(text.contains("engines directory"), "{text}");
+    assert!(text.contains("engine"), "{text}");
     assert!(text.contains("threads"), "{text}");
     assert!(text.contains("(default)"), "{text}");
     assert!(text.contains("matches per anchor"), "{text}");
+    assert!(text.contains("Hint — engines directory"), "{text}");
+    assert!(text.contains("engine"), "{text}");
     assert!(
         text.contains("warning: old preferences were migrated"),
         "{text}"
@@ -358,7 +415,7 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
         text.contains("warning: old preferences were migrated"),
         "{text}"
     );
-    app.focus = 2;
+    app.focus = 4;
     press(&mut app, KeyCode::Enter);
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
@@ -375,15 +432,130 @@ fn form_scrolls_when_more_fields_than_height() {
     assert!(text.contains("fields 1-"), "{text}");
     assert!(text.contains("threads"), "{text}");
     assert!(!text.contains("log file"), "{text}");
-    for _ in 0..14 {
+    for _ in 0..16 {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(app.focus, 14);
+    assert_eq!(app.focus, 16);
     let buffer = render_buffer(80, 12, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("log file"), "{text}");
     assert!(text.contains("reserve"), "{text}");
-    assert!(text.contains("fields 10-15 of 15"), "{text}");
+    assert!(text.contains("of 17"), "{text}");
+}
+
+#[test]
+fn engine_selector_cycles_directory_binaries_and_cli_override_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    write_executable(dir.path(), "alpha");
+    write_executable(dir.path(), "beta");
+    write_executable(dir.path(), "gamma");
+    let config = engines_config(dir.path());
+    let mut app = Dashboard::new(config, None, None);
+    assert_eq!(selected_engine_name(&app.config), "alpha");
+    assert_eq!(
+        app.engine_choice(),
+        Some((dir.path().join("alpha"), EngineSource::Engines))
+    );
+    app.focus = 1;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.engine, "beta");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.config.engine, "gamma");
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.config.engine, "beta");
+    let buffer = render_buffer(120, 32, &mut app);
+    let text = buffer_text(&buffer);
+    assert!(
+        text.contains(&format!(
+            "engine: {} (engines)",
+            dir.path().join("beta").display()
+        )),
+        "{text}"
+    );
+    assert!(text.contains("Hint — engine:"), "{text}");
+    app.cli_engine = Some(PathBuf::from("/opt/override_engine"));
+    assert_eq!(
+        app.engine_choice(),
+        Some((PathBuf::from("/opt/override_engine"), EngineSource::Flag))
+    );
+    assert_eq!(
+        app.effective_engine().unwrap(),
+        PathBuf::from("/opt/override_engine")
+    );
+    let buffer = render_buffer(120, 32, &mut app);
+    assert!(
+        buffer_text(&buffer).contains("engine: /opt/override_engine (flag)"),
+        "{}",
+        buffer_text(&buffer)
+    );
+}
+
+#[test]
+fn focused_field_hint_follows_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    write_executable(dir.path(), "alpha");
+    let config = engines_config(dir.path());
+    let mut app = Dashboard::new(config, None, None);
+    let text = buffer_text(&render_buffer(120, 35, &mut app));
+    assert!(text.contains("Hint — engines directory"), "{text}");
+    assert!(
+        text.contains("Directory containing engine binaries"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Down);
+    let text = buffer_text(&render_buffer(120, 35, &mut app));
+    assert!(text.contains("Hint — engine:"), "{text}");
+    assert!(text.contains("Selected stdio engine binary"), "{text}");
+    press(&mut app, KeyCode::Down);
+    let text = buffer_text(&render_buffer(120, 35, &mut app));
+    assert!(text.contains("Hint — threads:"), "{text}");
+    assert!(text.contains("Worker threads for local matches"), "{text}");
+    press_char(&mut app, '2');
+    let text = buffer_text(&render_buffer(120, 35, &mut app));
+    assert!(text.contains("Hint — engines directory"), "{text}");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let text = buffer_text(&render_buffer(120, 35, &mut app));
+    assert!(text.contains("Hint — address:"), "{text}");
+    assert!(text.contains("Host address to join"), "{text}");
+}
+
+#[test]
+fn changing_engines_directory_clears_stale_selection_and_empty_dir_blocks_run() {
+    let first = tempfile::tempdir().unwrap();
+    write_executable(first.path(), "alpha");
+    let second = tempfile::tempdir().unwrap();
+    write_executable(second.path(), "beta");
+    write_executable(second.path(), "gamma");
+    let mut config = engines_config(first.path());
+    config.engine = "alpha".to_string();
+    assign_text(
+        &mut config,
+        Page::Tune,
+        "engines_dir",
+        second.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(config.engine.is_empty());
+    assert_eq!(selected_engine_name(&config), "beta");
+    assign_text(&mut config, Page::Tune, "engines_dir", "  ").unwrap();
+    assert_eq!(config.engines_dir, DEFAULT_ENGINES_DIR);
+    let empty = tempfile::tempdir().unwrap();
+    let config = engines_config(empty.path());
+    let mut app = Dashboard::new(config, None, None);
+    assert!(app.engine_choice().is_none());
+    let text = buffer_text(&render_buffer(100, 30, &mut app));
+    assert!(text.contains("engine: no executables in"), "{text}");
+    assert!(text.contains("(no engine binaries)"), "{text}");
+    app.start_run(Page::Tune);
+    assert!(app.running.is_none());
+    let status = app.status.as_ref().unwrap();
+    assert_eq!(status.kind, StatusKind::Error);
+    assert!(
+        status.text.contains("no executable engine binaries"),
+        "{}",
+        status.text
+    );
 }
 
 #[test]

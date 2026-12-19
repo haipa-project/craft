@@ -27,7 +27,7 @@ struct Cli {
         long,
         global = true,
         value_name = "PATH",
-        help = "Path to the haipa_engine stdio service"
+        help = "Path to the haipa_engine stdio service; for the TUI, overrides the engines directory selector"
     )]
     engine: Option<PathBuf>,
     #[arg(long, global = true, help = "Disable the interactive terminal view")]
@@ -173,10 +173,11 @@ struct ConnectArgs {
 
 pub fn run(shutdown: Arc<AtomicBool>) -> Result<i32> {
     let cli = Cli::parse();
-    let engine = engine_binary(cli.engine);
+    let cli_engine = cli.engine.clone();
+    let engine = engine_binary(cli_engine.clone());
     match cli.command.unwrap_or(Command::Tui) {
         Command::Tui => {
-            crate::ui::dashboard::run(engine)?;
+            crate::ui::dashboard::run(cli_engine)?;
             Ok(0)
         }
         Command::Tune(args) => run_tune(args, engine, cli.plain, shutdown),

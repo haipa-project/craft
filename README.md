@@ -11,7 +11,7 @@ The project replaces haipa's former Go tuner, compare, connect and dashboard too
 - **CMA-ES tuner** with an anchor pool, per-match atomic checkpoints and resume, seeded balanced seats, candidate/anchor tables, null ceiling, rank reliability metrics and anchor output.
 - **Theta comparison** with duel + seat self-match on shared seed pairs, seat-adjusted z, pooled multi-seed output and an adoption bar.
 - **Distributed connect host/helper** over JSON-lines TCP: local reserve pool, helper workers, requeue on disconnect, slow-match shadowing, engine fingerprint handshake and local-network scan.
-- **Ratatui TUI** with a typed settings dashboard (Tune, Compare, Connect), live operation view, candidate/anchor tables, logs, and a colored two-player live match board with hold on the left, the 10x20 grid in the center and the next queue on the right.
+- **Ratatui TUI** with a typed settings dashboard (Tune, Connect, Compare), an engines-directory selector, per-field hints, live operation view, candidate/anchor tables, logs, and a colored two-player live match board with hold on the left, the 10x20 grid in the center and the next queue on the right.
 
 ## Build and run
 
@@ -26,15 +26,18 @@ Then build and run haipa-tune from this repository:
 
 ```sh
 cargo build --release
-./target/release/haipa-tune --engine ../haipa/build/haipa_engine          # TUI dashboard
+mkdir -p engines && cp ../haipa/build/haipa_engine engines/haipa_engine   # drop engine binaries here
+./target/release/haipa-tune                                             # TUI dashboard
 ./target/release/haipa-tune tune --engine ../haipa/build/haipa_engine --platform toj
 ./target/release/haipa-tune compare defaults defaults 128 1 --iters 200
 ./target/release/haipa-tune connect 127.0.0.1:4321 --workers 8
 ```
 
-`--engine` resolves from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command.
+For CLI operations (`tune`, `compare`, `connect`), `--engine` resolves from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. The TUI dashboard instead reads executable binaries from a dedicated engines directory (field `engines directory`, default `engines` relative to the current directory) and lists them in the `engine` selector, sorted by filename; use Left/Right, Enter or Space to cycle. Turning any file executable adds it to the list; removing it removes it. The directory and selected name are saved in the TUI config. An explicit `--engine` passed when opening the TUI overrides the selector for that session (shown as `(flag)` in the header). Binaries placed in `engines/` are gitignored.
 
-Useful TUI keys: `1/2/3` or `Tab` switch pages, arrows or `j/k` move focus, `Enter` edits/toggles, `Ctrl+S` saves, `r`/`F5` starts the active page, `q`/`Esc` goes back or quits. While running, `q`/`Esc` stops and returns to settings, `Ctrl+C` exits; `Tab` toggles panes in the operation view.
+On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command.
+
+Useful TUI keys: `1/2/3` or `Tab` switch pages (Tune / Connect / Compare), arrows or `j/k` move focus, `Enter` edits/toggles/cycles, `Ctrl+S` saves, `r`/`F5` starts the active page, `q`/`Esc` goes back or quits. The focused field's hint/explanation is shown below the form. While running, `q`/`Esc` stops and returns to settings, `Ctrl+C` exits; `Tab` toggles panes in the operation view.
 
 ## Tests
 

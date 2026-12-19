@@ -224,11 +224,7 @@ fn log_file_reporter_tees_lines_and_forwards_to_channel() {
 }
 
 fn test_dashboard() -> Dashboard {
-    Dashboard::new(
-        TuiConfig::default(),
-        None,
-        PathBuf::from("/tmp/haipa_engine"),
-    )
+    Dashboard::new(TuiConfig::default(), None, None)
 }
 
 fn running_with_worker(
@@ -347,7 +343,15 @@ fn running_escape_stops_worker_and_ctrl_c_exits() {
 
 #[test]
 fn configured_pages_render_compare_and_connect_fields() {
-    let mut app = Dashboard::new(TuiConfig::default(), None, PathBuf::from("/engine"));
+    let mut app = Dashboard::new(TuiConfig::default(), None, None);
+    app.switch_page(Page::Connect);
+    let buffer = render_buffer(100, 30, &mut app);
+    let text = buffer_text(&buffer);
+    assert!(text.contains("Connect settings"), "{text}");
+    assert!(text.contains("address"), "{text}");
+    assert!(text.contains("workers"), "{text}");
+    assert!(text.contains("retries"), "{text}");
+    assert!(text.contains("[2 Connect]"), "{text}");
     app.switch_page(Page::Compare);
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
@@ -356,16 +360,9 @@ fn configured_pages_render_compare_and_connect_fields() {
     assert!(text.contains("theta 2"), "{text}");
     assert!(text.contains("games"), "{text}");
     assert!(text.contains("seeds"), "{text}");
-    assert!(text.contains("[2 Compare]"), "{text}");
+    assert!(text.contains("[3 Compare]"), "{text}");
     app.switch_page(Page::Connect);
-    let buffer = render_buffer(100, 30, &mut app);
-    let text = buffer_text(&buffer);
-    assert!(text.contains("Connect settings"), "{text}");
-    assert!(text.contains("address"), "{text}");
-    assert!(text.contains("workers"), "{text}");
-    assert!(text.contains("retries"), "{text}");
-    assert!(text.contains("[3 Connect]"), "{text}");
-    app.focus = 0;
+    app.focus = 2;
     app.handle_setup_key(&key(KeyCode::Enter));
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);

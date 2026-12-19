@@ -18,6 +18,7 @@ pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 8;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
 pub const DEFAULT_COMPARE_GAMES: u64 = 128;
 pub const DEFAULT_STATE_FILE: &str = "cmaes_state.json";
+pub const DEFAULT_ENGINES_DIR: &str = "engines";
 
 pub const TUNE_FIELD_IDS: &[&str] = &[
     "threads",
@@ -55,12 +56,12 @@ pub const CONNECT_FIELD_IDS: &[&str] = &["address", "workers", "reserve", "retri
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Tune,
-    Compare,
     Connect,
+    Compare,
 }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Tune, Page::Compare, Page::Connect];
+    pub const ALL: [Page; 3] = [Page::Tune, Page::Connect, Page::Compare];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -295,6 +296,8 @@ impl ConnectPrefs {
 #[serde(default)]
 pub struct TuiConfig {
     pub version: u32,
+    pub engines_dir: String,
+    pub engine: String,
     pub tune: TunePrefs,
     pub compare: ComparePrefs,
     pub connect: ConnectPrefs,
@@ -304,6 +307,8 @@ impl Default for TuiConfig {
     fn default() -> Self {
         Self {
             version: CONFIG_VERSION,
+            engines_dir: DEFAULT_ENGINES_DIR.to_string(),
+            engine: String::new(),
             tune: TunePrefs::default(),
             compare: ComparePrefs::default(),
             connect: ConnectPrefs::default(),
@@ -319,6 +324,9 @@ impl TuiConfig {
                 "version: unsupported version {} (expected {CONFIG_VERSION})",
                 self.version
             ));
+        }
+        if self.engines_dir.trim().is_empty() {
+            errors.push("engines_dir: must be a directory path".to_string());
         }
         for (page, result) in [
             ("tune", self.tune.validate()),
@@ -520,7 +528,14 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     let mut unknown = Vec::new();
     collect_unknown(
         object,
-        &["version", "tune", "compare", "connect"],
+        &[
+            "version",
+            "engines_dir",
+            "engine",
+            "tune",
+            "compare",
+            "connect",
+        ],
         "",
         &mut unknown,
     );
@@ -683,6 +698,9 @@ mod tests {
         let config = TuiConfig::default();
         assert_eq!(config.version, CONFIG_VERSION);
         assert!(config.validate().is_ok());
+        assert_eq!(config.engines_dir, DEFAULT_ENGINES_DIR);
+        assert!(config.engine.is_empty());
+        assert_eq!(Page::ALL, [Page::Tune, Page::Connect, Page::Compare]);
         assert_eq!(config.tune.anchors, DEFAULT_ANCHORS);
         assert_eq!(config.tune.matches_per_anchor, DEFAULT_MATCHES_PER_ANCHOR);
         assert_eq!(config.tune.position_start, DEFAULT_POSITION_START);
@@ -693,6 +711,8 @@ mod tests {
         assert_eq!(Page::Compare.field_ids(), COMPARE_FIELD_IDS);
         assert_eq!(Page::Connect.field_ids(), CONNECT_FIELD_IDS);
         let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["engines_dir"], DEFAULT_ENGINES_DIR);
+        assert_eq!(value["engine"], "");
         for page in Page::ALL {
             for id in page.field_ids() {
                 assert!(
@@ -726,7 +746,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config_dir = resolve_config_dir(Some(dir.path()), None).unwrap();
         let path = config_dir.join(CONFIG_FILE_NAME);
-        let mut config = TuiConfig::default();
+        let mut config = TuiConfig {
+            engines_dir: "/opt/haipa-engines".to_string(),
+            engine: "haipa_engine_v2".to_string(),
+            ..TuiConfig::default()
+        };
         config.tune.platform = Platform::Io;
         config.tune.iters = Some(250);
         config.tune.anchors = 12;
@@ -752,6 +776,8 @@ mod tests {
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.trim_end().ends_with('}'));
         assert!(raw.contains("\"matches_per_anchor\""));
+        assert!(raw.contains("\"engines_dir\": \"/opt/haipa-engines\""));
+        assert!(raw.contains("\"engine\": \"haipa_engine_v2\""));
     }
 
     #[cfg(unix)]
@@ -854,6 +880,33 @@ mod tests {
         assert!(!saved.contains("room_key"), "{saved}");
         assert!(!saved.contains("future_setting"), "{saved}");
         assert!(!saved.contains("topsecret"), "{saved}");
+    }
+
+    #[test]
+    fn engine_preferences_load_from_top_level_and_are_validated() {
+        let (_dir, path) = temp_path();
+        let legacy = "{\"version\":1,\"tune\":{\"anchors\":3}}";
+        fs::write(&path, legacy).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(loaded.config.engines_dir, DEFAULT_ENGINES_DIR);
+        assert!(loaded.config.engine.is_empty());
+        let selected =
+            "{\"version\":1,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
+        fs::write(&path, selected).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(loaded.config.engines_dir, "engines/stable");
+        assert_eq!(loaded.config.engine, "haipa_engine_b");
+        let config = TuiConfig {
+            engines_dir: "   ".to_string(),
+            ..TuiConfig::default()
+        };
+        let errors = config.validate().unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains("engines_dir")),
+            "{errors:?}"
+        );
     }
 
     #[test]

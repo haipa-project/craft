@@ -44,7 +44,7 @@ tests/             engine-gated integration tests and CLI smoke tests
 - Tuner and compare execute matches through `game::runner` (`run_batch` local workers) or, with `--listen`, through `connect::Server::run_batch` so local workers and remote helpers share one submission path. Do not add another match execution path.
 - Connect uses JSON-lines on TCP with `probe`/`hello`/`work`/`submit`. It is version 1, incompatible with the retired Go gob/net/rpc protocol. The host owns job IDs, the queue, a local reserve pool, requeue on disconnect, at-most-once completion, and local shadowing of slow delegated jobs; the helper runs one TCP connection per worker (`hello workers=1`) with per-worker reserve buffers and a watchdog probe every 250 ms.
 - Fingerprints are the 16-digit lowercase FNV-1a digest from the PROTOCOL.md mirror self-play definition, computed through the same Rust runner and engine binary as real matches. Host and helper must have compatible engine behavior and rules.
-- TUI: `haipa-tune` with no subcommand (or `tui`) opens the dashboard with Tune/Compare/Connect tabs. On a TTY, `tune` and `compare` and `connect` use the live operation view; `--plain` or non-TTY uses plain log lines. The board view is the two-player match panel with hold on the left, 10x20 grid, and next queue on the right, colored per piece; it is fed only by real match snapshots.
+- TUI: `haipa-tune` with no subcommand (or `tui`) opens the dashboard with Tune/Connect/Compare tabs. The dashboard picks its stdio engine from executable files in the configured engines directory (`engines_dir`, default `engines` relative to cwd) via the `engine` selector; an explicit `--engine` flag overrides the selector for that TUI session. CLI operations (`tune`, `compare`, `connect`) keep the `--engine` / `HAIPA_ENGINE` / PATH resolution. The focused field's hint is rendered below the settings form. On a TTY, `tune`, `compare` and `connect` use the live operation view; `--plain` or non-TTY uses plain log lines. The board view is the two-player match panel with hold on the left, 10x20 grid, and next queue on the right, colored per piece; it is fed only by real match snapshots.
 
 ## Commands
 
@@ -54,14 +54,14 @@ tests/             engine-gated integration tests and CLI smoke tests
 | Test | `cargo test` (engine-gated tests skip with a message when no engine is found) |
 | Format | `cargo fmt --check` (or `cargo fmt`) |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
-| TUI | `cargo run --release -- --engine /path/to/haipa_engine` (or `tui`) |
+| TUI | `cargo run --release --` (or `tui`; picks an executable from `engines/`, or pass `--engine PATH` to override for the session) |
 | Tune | `cargo run --release -- tune --engine /path/to/haipa_engine --platform toj --state cmaes_state.json --anchor-output best.bin` |
 | Tune listen | add `--listen 127.0.0.1:4321 [--reserve N]`; helpers join with `haipa-tune connect 127.0.0.1:4321 --engine /path/to/haipa_engine` |
 | Compare | `cargo run --release -- compare defaults defaults 128 1 --platform toj --engine /path/to/haipa_engine` |
 | Helper | `cargo run --release -- connect 127.0.0.1:4321 --workers 8 --engine /path/to/haipa_engine` |
 | Scan | `cargo run --release -- connect --scan --engine /path/to/haipa_engine` |
 
-`--engine` is global and resolved from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. Build the engine in the haipa checkout with `cmake --build build --target haipa_engine`; it lives at `build/haipa_engine`.
+For CLI operations `--engine` is global and resolved from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. The dashboard instead lists executable files in the engines directory (`engines_dir`, default `engines`) in its `engine` selector; `--engine` overrides that selector for the TUI session. Build the engine in the haipa checkout with `cmake --build build --target haipa_engine`; copy variants into `engines/` for TUI selection.
 
 ### Tune flags
 
@@ -73,7 +73,7 @@ tests/             engine-gated integration tests and CLI smoke tests
 
 ### UI keys
 
-Dashboard: `1/2/3` or Tab/Shift+Tab switch pages while browsing; arrows or j/k move focus; Enter edits/toggles/cycles; Left/Right cycle platform or move text cursor; Esc cancels an edit; Ctrl+S saves config (also commits an active edit); `r`/F5 validates and starts the active page; `?` toggles help; `q`/Esc/Ctrl+C quit while browsing (while editing, printable keys are text). Config is typed and stored at `$XDG_CONFIG_HOME/haipa-tune/tui.json` (or `~/.config/haipa-tune/tui.json`) with 0600 permissions; malformed/future files are not overwritten and warnings are shown. During a run the operation view shows status, tables, logs and the live board: Esc/q cancels and returns to setup, Ctrl+C cancels and exits, normal completion stays until Enter/Esc/q. CLI operation view keys: Tab toggles panes, Esc/q/Ctrl+C cancels, final view closes with Enter/Esc/q.
+Dashboard: `1/2/3` or Tab/Shift+Tab switch pages while browsing (1 Tune, 2 Connect, 3 Compare); arrows or j/k move focus; Enter edits/toggles/cycles; Left/Right cycle platform or engine selector or move text cursor; Esc cancels an edit; Ctrl+S saves config (also commits an active edit); `r`/F5 validates and starts the active page; `?` toggles help; `q`/Esc/Ctrl+C quit while browsing (while editing, printable keys are text). The first two fields on every page are `engines directory` (path, default `engines`, relative to cwd) and `engine` (selector over executable files in that directory, sorted by filename; files starting with `.` are skipped). The hint line below the form explains the focused field and is included while editing. Header shows the effective engine and its source: `(engines)` for the directory selector or `(flag)` for an explicit `--engine`; with no usable binaries and no flag the header reports `no executables in <dir>` and starting a run is blocked with that error. Config is typed and stored at `$XDG_CONFIG_HOME/haipa-tune/tui.json` (or `~/.config/haipa-tune/tui.json`) with 0600 permissions and top-level `engines_dir`/`engine` keys; malformed/future files are not overwritten and warnings are shown. During a run the operation view shows status, tables, logs and the live board: Esc/q cancels and returns to setup, Ctrl+C cancels and exits, normal completion stays until Enter/Esc/q. CLI operation view keys: Tab toggles panes, Esc/q/Ctrl+C cancels, final view closes with Enter/Esc/q.
 
 ## Rules
 
@@ -85,14 +85,14 @@ Dashboard: `1/2/3` or Tab/Shift+Tab switch pages while browsing; arrows or j/k m
 
 ## Tests
 
-`cargo test` runs 236 library tests plus engine-gated integration tests. Engine-gated tests find the engine via `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when absent they print a skip reason and pass (CI works standalone). Coverage highlights:
+`cargo test` runs 240 library tests plus engine-gated integration tests. Engine-gated tests find the engine via `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when absent they print a skip reason and pass (CI works standalone). Coverage highlights:
 
 - `rules::` pins mt19937_64 vs C++ vectors, bag shuffles, attack/combo/b2b/PC tables, garbage queues/delays/rise order, TOJ packet cancellation, botris multiplier/quirks, IO season-2 surge and zero-amount garbage.
 - `protocol::` and `engine::`/tests pin JSON field names, handshake/version checks, move/cell placement, session persistence, and golden match parity results (toj/botris/io 8 moves, 20 iters, maxdepth 4, seeds 3/7).
 - `cmaes::` and `tuner::` pin optimizer updates, exact JSON state roundtrip/next-ask, scoring, anchor promotion/caps, diagnostics, resume validation and byte-identical unfinished-generation resume (engine-gated).
 - `compare::` pins summaries, seat-adjusted z, seat-baseline option resolution, determinism, seed sensitivity, identical-theta zero seat effect, multi-seed pooling, and listen-vs-local equality (engine-gated).
 - `connect::` pins wire protocol, fingerprint stability/format, remote dispatch equal to local, disconnect requeue, reserve, shadow at-most-once, stop probe, helper retry/cancel, scan math; most integration tests are engine-gated.
-- `ui::` pins colored board rendering (HOLD left/NEXT right, overflow, two players, narrow stacking), operation view, table/log panes, dashboard form navigation/editing/config building, config persistence/migration/warnings, and runner key behavior.
+- `ui::` pins colored board rendering (HOLD left/NEXT right, overflow, two players, narrow stacking), operation view, table/log panes, dashboard form navigation/editing/config building, page order, per-field hints, engines-directory discovery/selector/CLI override, config persistence/migration/warnings, and runner key behavior.
 
 ## Git
 

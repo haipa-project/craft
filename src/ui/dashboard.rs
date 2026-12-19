@@ -1,6 +1,6 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ use crate::theta::{resolve_theta, validate_theta};
 use crate::tuner::{self, TunerConfig};
 use crate::ui::config::{
     parse_seeds, validate_host_port, ComparePrefs, ConnectPrefs, Page, TuiConfig, TunePrefs,
+    DEFAULT_ENGINES_DIR,
 };
 use crate::ui::operation::{render_operation, OperationState};
 use crate::ui::runner::{self, UiMessage};
@@ -37,9 +38,9 @@ const TICK: Duration = Duration::from_millis(100);
 const CANCEL_JOIN_TIMEOUT: Duration = Duration::from_millis(2000);
 const LABEL_WIDTH: usize = 20;
 
-pub fn run(engine: PathBuf) -> Result<()> {
+pub fn run(cli_engine: Option<PathBuf>) -> Result<()> {
     let mut terminal = ratatui::try_init().context("cannot initialize terminal")?;
-    let result = run_dashboard(&mut terminal, engine);
+    let result = run_dashboard(&mut terminal, cli_engine);
     let restore = ratatui::try_restore();
     match (result, restore) {
         (Err(error), _) => Err(error),
@@ -48,7 +49,7 @@ pub fn run(engine: PathBuf) -> Result<()> {
     }
 }
 
-fn run_dashboard(terminal: &mut DefaultTerminal, engine: PathBuf) -> Result<()> {
+fn run_dashboard(terminal: &mut DefaultTerminal, cli_engine: Option<PathBuf>) -> Result<()> {
     let (config, load_warning) = match TuiConfig::load() {
         Ok(loaded) => (loaded.config, loaded.warning),
         Err(error) => (
@@ -56,7 +57,7 @@ fn run_dashboard(terminal: &mut DefaultTerminal, engine: PathBuf) -> Result<()> 
             Some(format!("cannot load preferences: {error:#}")),
         ),
     };
-    let mut app = Dashboard::new(config, load_warning, engine);
+    let mut app = Dashboard::new(config, load_warning, cli_engine);
     loop {
         if app.running.is_some() {
             app.poll_running();
@@ -101,8 +102,8 @@ fn page_title(page: Page) -> &'static str {
 fn page_index(page: Page) -> usize {
     match page {
         Page::Tune => 0,
-        Page::Compare => 1,
-        Page::Connect => 2,
+        Page::Connect => 1,
+        Page::Compare => 2,
     }
 }
 
@@ -122,6 +123,7 @@ enum FieldKind {
     Float,
     Toggle,
     Platform,
+    Engine,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,165 +131,230 @@ struct FieldDef {
     id: &'static str,
     label: &'static str,
     kind: FieldKind,
+    hint: &'static str,
 }
 
+const fn field(
+    id: &'static str,
+    label: &'static str,
+    kind: FieldKind,
+    hint: &'static str,
+) -> FieldDef {
+    FieldDef {
+        id,
+        label,
+        kind,
+        hint,
+    }
+}
+
+const ENGINES_DIR_FIELD: FieldDef = field(
+    "engines_dir",
+    "engines directory",
+    FieldKind::Text,
+    "Directory containing engine binaries. Relative paths resolve against the current working directory; executable files are listed by the engine selector.",
+);
+
+const ENGINE_FIELD: FieldDef = field(
+    "engine",
+    "engine",
+    FieldKind::Engine,
+    "Selected stdio engine binary from the engines directory. Left/Right, Enter or Space cycles through executable files; an explicit --engine flag overrides this selector for the current TUI session.",
+);
+
 const TUNE_FIELDS: &[FieldDef] = &[
-    FieldDef {
-        id: "threads",
-        label: "threads",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "iters",
-        label: "iters",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "anchors",
-        label: "anchors",
-        kind: FieldKind::Integer,
-    },
-    FieldDef {
-        id: "matches_per_anchor",
-        label: "matches per anchor",
-        kind: FieldKind::Integer,
-    },
-    FieldDef {
-        id: "promote_cap",
-        label: "promote cap",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "center",
-        label: "center theta",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "anchor",
-        label: "initial anchor",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "position_start",
-        label: "position start",
-        kind: FieldKind::Float,
-    },
-    FieldDef {
-        id: "state",
-        label: "state file",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "anchor_output",
-        label: "anchor output",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "platform",
-        label: "platform",
-        kind: FieldKind::Platform,
-    },
-    FieldDef {
-        id: "serve",
-        label: "serve",
-        kind: FieldKind::Toggle,
-    },
-    FieldDef {
-        id: "listen",
-        label: "listen address",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "reserve",
-        label: "reserve",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "log",
-        label: "log file",
-        kind: FieldKind::Text,
-    },
+    ENGINES_DIR_FIELD,
+    ENGINE_FIELD,
+    field(
+        "threads",
+        "threads",
+        FieldKind::OptionalInteger,
+        "Worker threads for local matches. Empty or 0 uses CPU count - 1.",
+    ),
+    field(
+        "iters",
+        "iters",
+        FieldKind::OptionalInteger,
+        "Search iterations per move; beam width is iters + 1. Default 100. Higher is slower.",
+    ),
+    field(
+        "anchors",
+        "anchors",
+        FieldKind::Integer,
+        "Maximum anchors kept in the anchor pool. Generation 1 starts with only the initial anchor.",
+    ),
+    field(
+        "matches_per_anchor",
+        "matches per anchor",
+        FieldKind::Integer,
+        "Games each candidate plays against each anchor per generation; seats alternate.",
+    ),
+    field(
+        "promote_cap",
+        "promote cap",
+        FieldKind::OptionalInteger,
+        "Maximum candidates promoted into the anchor pool per generation. Empty or 0 means unlimited.",
+    ),
+    field(
+        "center",
+        "center theta",
+        FieldKind::Text,
+        "Search center: defaults, zero, or a theta file. Candidates decode as center + scale * point.",
+    ),
+    field(
+        "anchor",
+        "initial anchor",
+        FieldKind::Text,
+        "Starting anchor theta for generation 1: defaults, zero, or a theta file.",
+    ),
+    field(
+        "position_start",
+        "position start",
+        FieldKind::Float,
+        "Initial CMA-ES sigma (step size) in normalized coordinates. Default 0.3.",
+    ),
+    field(
+        "state",
+        "state file",
+        FieldKind::Text,
+        "State file rewritten atomically after every match and generation. Rerun the same command to resume.",
+    ),
+    field(
+        "anchor_output",
+        "anchor output",
+        FieldKind::Text,
+        "Optional theta output file; the pool's top anchor is written after every generation.",
+    ),
+    field(
+        "platform",
+        "platform",
+        FieldKind::Platform,
+        "Game platform: toj, botris, or io. Left/Right cycles.",
+    ),
+    field(
+        "serve",
+        "serve",
+        FieldKind::Toggle,
+        "Allow connect helpers to join this run while it is active.",
+    ),
+    field(
+        "listen",
+        "listen address",
+        FieldKind::Text,
+        "TCP address the host listens on, for example 127.0.0.1:4321. Used when serve is yes.",
+    ),
+    field(
+        "reserve",
+        "reserve",
+        FieldKind::OptionalInteger,
+        "Matches held for local workers while serving helpers. Empty uses the worker count.",
+    ),
+    field(
+        "log",
+        "log file",
+        FieldKind::Text,
+        "Optional file that receives this run's log lines. Empty disables log output to a file.",
+    ),
 ];
 
 const COMPARE_FIELDS: &[FieldDef] = &[
-    FieldDef {
-        id: "theta_first",
-        label: "theta 1",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "theta_second",
-        label: "theta 2",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "games",
-        label: "games",
-        kind: FieldKind::Integer,
-    },
-    FieldDef {
-        id: "seeds",
-        label: "seeds",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "iters",
-        label: "iters",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "platform",
-        label: "platform",
-        kind: FieldKind::Platform,
-    },
-    FieldDef {
-        id: "serve",
-        label: "serve",
-        kind: FieldKind::Toggle,
-    },
-    FieldDef {
-        id: "listen",
-        label: "listen address",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "reserve",
-        label: "reserve",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "log",
-        label: "log file",
-        kind: FieldKind::Text,
-    },
+    ENGINES_DIR_FIELD,
+    ENGINE_FIELD,
+    field(
+        "theta_first",
+        "theta 1",
+        FieldKind::Text,
+        "First theta: defaults, zero, or a theta binary file. It also seeds the seat self-match baseline.",
+    ),
+    field(
+        "theta_second",
+        "theta 2",
+        FieldKind::Text,
+        "Second theta: defaults, zero, or a theta binary file.",
+    ),
+    field(
+        "games",
+        "games",
+        FieldKind::Integer,
+        "Games per seed. Each seed plays the duel and the matched seat self-match on the same seeds.",
+    ),
+    field(
+        "seeds",
+        "seeds",
+        FieldKind::Text,
+        "Comma-separated seed list, for example 1,2,3. Empty picks one random seed.",
+    ),
+    field(
+        "iters",
+        "iters",
+        FieldKind::OptionalInteger,
+        "Base search iterations per move. Default 100.",
+    ),
+    field(
+        "platform",
+        "platform",
+        FieldKind::Platform,
+        "Game platform: toj, botris, or io. Left/Right cycles.",
+    ),
+    field(
+        "serve",
+        "serve",
+        FieldKind::Toggle,
+        "Allow connect helpers to join this run while it is active.",
+    ),
+    field(
+        "listen",
+        "listen address",
+        FieldKind::Text,
+        "TCP address the host listens on, for example 127.0.0.1:4321. Used when serve is yes.",
+    ),
+    field(
+        "reserve",
+        "reserve",
+        FieldKind::OptionalInteger,
+        "Matches held for local workers while serving helpers. Empty uses the worker count.",
+    ),
+    field(
+        "log",
+        "log file",
+        FieldKind::Text,
+        "Optional file that receives this run's log lines. Empty disables log output to a file.",
+    ),
 ];
 
 const CONNECT_FIELDS: &[FieldDef] = &[
-    FieldDef {
-        id: "address",
-        label: "address",
-        kind: FieldKind::Text,
-    },
-    FieldDef {
-        id: "workers",
-        label: "workers",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "reserve",
-        label: "reserve",
-        kind: FieldKind::OptionalInteger,
-    },
-    FieldDef {
-        id: "retries",
-        label: "retries",
-        kind: FieldKind::Integer,
-    },
-    FieldDef {
-        id: "log",
-        label: "log file",
-        kind: FieldKind::Text,
-    },
+    ENGINES_DIR_FIELD,
+    ENGINE_FIELD,
+    field(
+        "address",
+        "address",
+        FieldKind::Text,
+        "Host address to join, for example 127.0.0.1:4321. Use haipa-tune connect --scan on the CLI to discover hosts.",
+    ),
+    field(
+        "workers",
+        "workers",
+        FieldKind::OptionalInteger,
+        "Concurrent matches this helper runs. Empty uses CPU count - 1.",
+    ),
+    field(
+        "reserve",
+        "reserve",
+        FieldKind::OptionalInteger,
+        "Buffered plus in-flight matches per helper. Empty matches the worker count.",
+    ),
+    field(
+        "retries",
+        "retries",
+        FieldKind::Integer,
+        "Consecutive failed connection attempts before giving up. 0 retries forever.",
+    ),
+    field(
+        "log",
+        "log file",
+        FieldKind::Text,
+        "Optional file that receives this helper's log lines. Empty disables log output to a file.",
+    ),
 ];
 
 fn page_fields(page: Page) -> &'static [FieldDef] {
@@ -296,6 +363,58 @@ fn page_fields(page: Page) -> &'static [FieldDef] {
         Page::Compare => COMPARE_FIELDS,
         Page::Connect => CONNECT_FIELDS,
     }
+}
+
+fn engines_dir_path(text: &str) -> PathBuf {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        PathBuf::from(DEFAULT_ENGINES_DIR)
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+fn discover_engine_names(dir_text: &str) -> Vec<String> {
+    let dir = engines_dir_path(dir_text);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if is_executable_file(&entry.path()) {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    names
+}
+
+fn selected_engine_name(config: &TuiConfig) -> String {
+    let entries = discover_engine_names(&config.engines_dir);
+    let chosen = config.engine.trim();
+    if entries.iter().any(|name| name == chosen) {
+        return chosen.to_string();
+    }
+    entries.first().cloned().unwrap_or_default()
 }
 
 fn option_text<T: ToString>(value: Option<T>) -> String {
@@ -308,6 +427,8 @@ fn bool_text(value: bool) -> String {
 
 fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
     match (page, id) {
+        (_, "engines_dir") => config.engines_dir.clone(),
+        (_, "engine") => selected_engine_name(config),
         (Page::Tune, "threads") => option_text(config.tune.threads),
         (Page::Tune, "iters") => option_text(config.tune.iters),
         (Page::Tune, "anchors") => config.tune.anchors.to_string(),
@@ -383,6 +504,20 @@ fn assign_text(
     text: &str,
 ) -> std::result::Result<(), String> {
     match (page, id) {
+        (_, "engines_dir") => {
+            let trimmed = text.trim();
+            config.engines_dir = if trimmed.is_empty() {
+                DEFAULT_ENGINES_DIR.to_string()
+            } else {
+                trimmed.to_string()
+            };
+            let entries = discover_engine_names(&config.engines_dir);
+            if !config.engine.trim().is_empty()
+                && !entries.iter().any(|name| name == config.engine.trim())
+            {
+                config.engine.clear();
+            }
+        }
         (Page::Tune, "threads") => config.tune.threads = parse_optional_integer(text)?,
         (Page::Tune, "iters") => config.tune.iters = parse_optional_integer(text)?,
         (Page::Tune, "anchors") => config.tune.anchors = parse_integer(text)?,
@@ -445,6 +580,25 @@ fn cycle_platform_field(config: &mut TuiConfig, page: Page, id: &str, forward: b
         (index + len - 1) % len
     };
     *platform = Platform::ALL[next];
+    true
+}
+
+fn cycle_engine_field(config: &mut TuiConfig, forward: bool) -> bool {
+    let entries = discover_engine_names(&config.engines_dir);
+    if entries.is_empty() {
+        return false;
+    }
+    let current = selected_engine_name(config);
+    let index = entries
+        .iter()
+        .position(|name| name == &current)
+        .unwrap_or(0);
+    let next = if forward {
+        (index + 1) % entries.len()
+    } else {
+        (index + entries.len() - 1) % entries.len()
+    };
+    config.engine = entries[next].clone();
     true
 }
 
@@ -571,7 +725,7 @@ struct Dashboard {
     config: TuiConfig,
     load_warning: Option<String>,
     status: Option<StatusMessage>,
-    engine: PathBuf,
+    cli_engine: Option<PathBuf>,
     page: Page,
     focus: usize,
     scroll: usize,
@@ -579,6 +733,21 @@ struct Dashboard {
     editing: Option<EditState>,
     help_visible: bool,
     running: Option<Running>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineSource {
+    Flag,
+    Engines,
+}
+
+impl EngineSource {
+    const fn tag(self) -> &'static str {
+        match self {
+            EngineSource::Flag => "flag",
+            EngineSource::Engines => "engines",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -597,12 +766,12 @@ enum RunningControl {
 }
 
 impl Dashboard {
-    fn new(config: TuiConfig, load_warning: Option<String>, engine: PathBuf) -> Self {
+    fn new(config: TuiConfig, load_warning: Option<String>, cli_engine: Option<PathBuf>) -> Self {
         Self {
             config,
             load_warning,
             status: None,
-            engine,
+            cli_engine,
             page: Page::Tune,
             focus: 0,
             scroll: 0,
@@ -610,6 +779,28 @@ impl Dashboard {
             editing: None,
             help_visible: false,
             running: None,
+        }
+    }
+
+    fn engine_choice(&self) -> Option<(PathBuf, EngineSource)> {
+        if let Some(path) = &self.cli_engine {
+            return Some((path.clone(), EngineSource::Flag));
+        }
+        let named = selected_engine_name(&self.config);
+        if named.is_empty() {
+            return None;
+        }
+        let path = engines_dir_path(&self.config.engines_dir).join(named);
+        Some((path, EngineSource::Engines))
+    }
+
+    fn effective_engine(&self) -> std::result::Result<PathBuf, String> {
+        match self.engine_choice() {
+            Some((path, _)) => Ok(path),
+            None => Err(format!(
+                "no executable engine binaries in {}",
+                engines_dir_path(&self.config.engines_dir).display()
+            )),
         }
     }
 
@@ -717,6 +908,11 @@ impl Dashboard {
                     self.status = None;
                 }
             }
+            FieldKind::Engine => {
+                if cycle_engine_field(&mut self.config, true) {
+                    self.status = None;
+                }
+            }
             FieldKind::Text
             | FieldKind::Integer
             | FieldKind::OptionalInteger
@@ -741,17 +937,27 @@ impl Dashboard {
                     self.status = None;
                 }
             }
+            FieldKind::Engine => {
+                if cycle_engine_field(&mut self.config, true) {
+                    self.status = None;
+                }
+            }
             _ => {}
         }
     }
 
-    fn cycle_platform_focus(&mut self, forward: bool) {
+    fn cycle_choice_focus(&mut self, forward: bool) {
         let Some(field) = self.fields().get(self.focus).copied() else {
             return;
         };
-        if field.kind == FieldKind::Platform
-            && cycle_platform_field(&mut self.config, self.page, field.id, forward)
-        {
+        let changed = match field.kind {
+            FieldKind::Platform => {
+                cycle_platform_field(&mut self.config, self.page, field.id, forward)
+            }
+            FieldKind::Engine => cycle_engine_field(&mut self.config, forward),
+            _ => false,
+        };
+        if changed {
             self.status = None;
         }
     }
@@ -815,11 +1021,11 @@ impl Dashboard {
                 SetupAction::None
             }
             KeyCode::Char('2') => {
-                self.switch_page(Page::Compare);
+                self.switch_page(Page::Connect);
                 SetupAction::None
             }
             KeyCode::Char('3') => {
-                self.switch_page(Page::Connect);
+                self.switch_page(Page::Compare);
                 SetupAction::None
             }
             KeyCode::Char('?') => {
@@ -836,11 +1042,11 @@ impl Dashboard {
                 SetupAction::None
             }
             KeyCode::Left => {
-                self.cycle_platform_focus(false);
+                self.cycle_choice_focus(false);
                 SetupAction::None
             }
             KeyCode::Right => {
-                self.cycle_platform_focus(true);
+                self.cycle_choice_focus(true);
                 SetupAction::None
             }
             KeyCode::Enter => {
@@ -920,6 +1126,13 @@ impl Dashboard {
             );
             return;
         }
+        let engine = match self.effective_engine() {
+            Ok(engine) => engine,
+            Err(message) => {
+                self.set_status(StatusKind::Error, message);
+                return;
+            }
+        };
         if let Err(error) = self.config.save() {
             self.set_status(
                 StatusKind::Error,
@@ -932,7 +1145,6 @@ impl Dashboard {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let config = self.config.clone();
-        let engine = self.engine.clone();
         let handle = thread::Builder::new()
             .name("dashboard-operation".to_string())
             .spawn(move || run_worker(page, config, engine, reporter, worker_cancel));
@@ -1466,19 +1678,37 @@ fn build_footer_lines(app: &Dashboard, width: u16) -> FooterLines {
         ));
     }
     let hint = if app.editing.is_some() {
-        styled_wrapped(
+        let mut lines = Vec::new();
+        if let Some(field) = app.fields().get(app.focus) {
+            lines.extend(styled_wrapped(
+                &format!("Hint — {}: {}", field.label, field.hint),
+                theme::text_style(),
+                width,
+            ));
+        }
+        lines.extend(styled_wrapped(
             "Enter commit  Esc cancel  Backspace delete  Left/Right cursor  Home/End  Ctrl+S save",
             theme::muted_style(),
             width,
-        )
+        ));
+        lines
     } else if app.help_visible {
         build_help_lines(width)
     } else {
-        styled_wrapped(
+        let mut lines = Vec::new();
+        if let Some(field) = app.fields().get(app.focus) {
+            lines.extend(styled_wrapped(
+                &format!("Hint — {}: {}", field.label, field.hint),
+                theme::text_style(),
+                width,
+            ));
+        }
+        lines.extend(styled_wrapped(
             "Up/Down move  Enter edit  Left/Right cycle  Tab/1-3 page  r run  Ctrl+S save  ? help  q quit",
             theme::muted_style(),
             width,
-        )
+        ));
+        lines
     };
     FooterLines { status, hint }
 }
@@ -1487,10 +1717,16 @@ fn build_help_lines(width: u16) -> Vec<Line<'static>> {
     let mut lines = styled_wrapped("Keys", theme::accent_style(), width);
     let entries = [
         ("Up/Down or j/k", "move field focus"),
-        ("Enter / Space", "edit text, toggle boolean, cycle platform"),
-        ("Left/Right", "cycle platform or move text cursor"),
+        (
+            "Enter / Space",
+            "edit text, toggle boolean, cycle platform or engine selector",
+        ),
+        (
+            "Left/Right",
+            "cycle platform or engine selector, or move text cursor",
+        ),
         ("Tab / Shift-Tab", "switch page"),
-        ("1 / 2 / 3", "switch to Tune / Compare / Connect"),
+        ("1 / 2 / 3", "switch to Tune / Connect / Compare"),
         ("r or F5", "validate, save and run current page"),
         ("Ctrl+S", "validate and save preferences"),
         ("Enter / Esc", "commit or cancel text editing"),
@@ -1524,10 +1760,16 @@ fn render_header(frame: &mut Frame, area: Rect, app: &Dashboard) {
         Rect::new(area.x, area.y, area.width, 1),
     );
     if area.height >= 2 {
-        let engine = Line::from(Span::styled(
-            format!("engine: {}", app.engine.display()),
-            theme::muted_style(),
-        ));
+        let text = match app.engine_choice() {
+            Some((engine_path, source)) => {
+                format!("engine: {} ({})", engine_path.display(), source.tag())
+            }
+            None => format!(
+                "engine: no executables in {}",
+                engines_dir_path(&app.config.engines_dir).display()
+            ),
+        };
+        let engine = Line::from(Span::styled(text, theme::muted_style()));
         frame.render_widget(
             Paragraph::new(engine),
             Rect::new(area.x, area.y + 1, area.width, 1),
@@ -1674,6 +1916,15 @@ fn display_field(field: FieldDef, raw: &str, focused: bool) -> (String, Style) {
                 theme::text_style()
             },
         ),
+        FieldKind::Engine => {
+            if raw.is_empty() {
+                ("(no engine binaries)".to_string(), theme::warning_style())
+            } else if focused {
+                (raw.to_string(), theme::accent_style())
+            } else {
+                (raw.to_string(), theme::text_style())
+            }
+        }
         FieldKind::OptionalInteger => {
             if raw.is_empty() {
                 ("(default)".to_string(), theme::muted_style())
