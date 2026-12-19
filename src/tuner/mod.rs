@@ -16,10 +16,7 @@ use crate::cmaes::{DefaultPopulationSize, Optimizer, Solution};
 use crate::connect::{Server, ServerConfig, MAX_RESERVE};
 use crate::engine::probe_engine;
 use crate::game::runner::{default_threads, run_batch};
-use crate::game::{
-    BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions, MatchResult, Observer,
-};
-use crate::live::MatchSnapshot;
+use crate::game::{BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions, MatchResult};
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot, Table};
 use crate::theta::{validate_theta, write_theta};
@@ -41,7 +38,7 @@ pub const STATE_VERSION: u32 = 1;
 pub const METHOD_CMAES: &str = "cmaes";
 
 const TRAINING_SEED: u64 = 0x9E3779B97F4A7C15;
-const BOARD_INTERVAL: Duration = Duration::from_millis(90);
+const BOARD_INTERVAL: Duration = Duration::from_millis(33);
 
 pub struct TunerConfig {
     pub platform: Platform,
@@ -97,27 +94,6 @@ impl Drop for ServerGuard {
 
 fn make_training_rng(seed: u64) -> ChaCha8Rng {
     ChaCha8Rng::from_seed(seed_bytes(seed ^ TRAINING_SEED))
-}
-
-fn throttled_observer(reporter: Arc<dyn Reporter>) -> Observer {
-    let last = Mutex::new(None::<Instant>);
-    Arc::new(move |snapshot: MatchSnapshot| {
-        let now = Instant::now();
-        let ready = {
-            let mut last = last.lock().expect("tuner board throttle poisoned");
-            let ready = match *last {
-                None => true,
-                Some(previous) => now.saturating_duration_since(previous) >= BOARD_INTERVAL,
-            };
-            if ready {
-                *last = Some(now);
-            }
-            ready
-        };
-        if ready {
-            reporter.board(snapshot);
-        }
-    })
 }
 
 pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
@@ -181,7 +157,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
     };
     let mut scales = default_scales(&center, &reference);
     let population = DefaultPopulationSize(dim);
-    let observer = throttled_observer(config.reporter.clone());
+    let observer =
+        crate::progress::featured_board_observer(config.reporter.clone(), BOARD_INTERVAL);
     let mut server: Option<Arc<Server>> = None;
     let _server_guard = if let Some(address) = &config.listen {
         let reserve = listen_reserve.expect("reserve validated for listen");

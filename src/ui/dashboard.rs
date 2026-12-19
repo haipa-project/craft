@@ -34,7 +34,7 @@ use crate::ui::operation::{render_operation, OperationState};
 use crate::ui::runner::{self, UiMessage};
 use crate::ui::theme;
 
-const TICK: Duration = Duration::from_millis(100);
+const TICK: Duration = Duration::from_millis(33);
 const CANCEL_JOIN_TIMEOUT: Duration = Duration::from_millis(2000);
 const LABEL_WIDTH: usize = 20;
 
@@ -1226,12 +1226,30 @@ impl Dashboard {
             .as_ref()
             .is_some_and(|running| running.finished);
         if finished {
+            if is_board_key(key) {
+                if let Some(running) = self.running.as_mut() {
+                    running.state.toggle_board();
+                }
+                return RunningControl::Continue;
+            }
             if matches!(
                 key.code,
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q')
             ) {
                 self.finish_to_setup();
                 return RunningControl::ReturnSetup;
+            }
+            return RunningControl::Continue;
+        }
+        if is_board_key(key) {
+            if let Some(running) = self.running.as_mut() {
+                running.state.toggle_board();
+            }
+            return RunningControl::Continue;
+        }
+        if key.code == KeyCode::Tab {
+            if let Some(running) = self.running.as_mut() {
+                running.state.toggle_pane();
             }
             return RunningControl::Continue;
         }
@@ -1270,6 +1288,12 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 fn is_ctrl_s(key: &KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
         && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn is_board_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('b') | KeyCode::Char('B'))
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
 }
 
 fn wait_for_worker(handle: &mut Option<JoinHandle<Result<()>>>, timeout: Duration) {

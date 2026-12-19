@@ -37,7 +37,7 @@ For CLI operations (`tune`, `compare`, `connect`), `--engine` resolves from the 
 
 On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command.
 
-Useful TUI keys: `1/2/3` or `Tab` switch pages (Tune / Connect / Compare), arrows or `j/k` move focus, `Enter` edits/toggles/cycles, `Ctrl+S` saves, `r`/`F5` starts the active page, `q`/`Esc` goes back or quits. The focused field's hint/explanation is shown below the form. While running, `q`/`Esc` stops and returns to settings, `Ctrl+C` exits; `Tab` toggles panes in the operation view.
+Useful TUI keys: `1/2/3` or `Tab` switch pages (Tune / Connect / Compare), arrows or `j/k` move focus, `Enter` edits/toggles/cycles, `Ctrl+S` saves, `r`/`F5` starts the active page, `q`/`Esc` goes back or quits. The focused field's hint/explanation is shown below the form. While running, `b` shows/hides the live board, `Tab` toggles tables/logs panes, `q`/`Esc` stops and returns to settings, and `Ctrl+C` exits.
 
 ## Tests
 

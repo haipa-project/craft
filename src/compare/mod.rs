@@ -17,13 +17,12 @@ use crate::game::{
     score_result, BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions, MatchResult,
     Observer, Seat,
 };
-use crate::live::MatchSnapshot;
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot};
 use crate::protocol::PlatformInfo;
 use crate::theta::validate_theta;
 
-const BOARD_INTERVAL: Duration = Duration::from_millis(100);
+const BOARD_INTERVAL: Duration = Duration::from_millis(33);
 
 pub struct CompareConfig {
     pub platform: Platform,
@@ -139,27 +138,6 @@ fn seed_pairs(seed: u64, games: usize) -> Vec<[u64; 2]> {
     (0..games)
         .map(|_| [rng.random::<u64>(), rng.random::<u64>()])
         .collect()
-}
-
-fn throttled_observer(reporter: Arc<dyn Reporter>) -> Observer {
-    let last = Mutex::new(None::<Instant>);
-    Arc::new(move |snapshot: MatchSnapshot| {
-        let now = Instant::now();
-        let ready = {
-            let mut last = last.lock().expect("compare board throttle poisoned");
-            let ready = match *last {
-                None => true,
-                Some(previous) => now.saturating_duration_since(previous) >= BOARD_INTERVAL,
-            };
-            if ready {
-                *last = Some(now);
-            }
-            ready
-        };
-        if ready {
-            reporter.board(snapshot);
-        }
-    })
 }
 
 struct ServerGuard(Arc<Server>);
@@ -411,7 +389,8 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
         Some(seeds) if !seeds.is_empty() => seeds.clone(),
         _ => vec![rand::random::<u64>()],
     };
-    let observer = throttled_observer(config.reporter.clone());
+    let observer =
+        crate::progress::featured_board_observer(config.reporter.clone(), BOARD_INTERVAL);
     if config.cancel.load(Ordering::Relaxed) {
         bail!("interrupted");
     }

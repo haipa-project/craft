@@ -9,16 +9,16 @@ use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::rules::{piece_cells, Board, Piece, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
 use crate::ui::theme;
 
-pub const PLAYER_PANEL_WIDTH: u16 = 39;
+const GRID_WIDTH: u16 = 20;
+const HOLD_WIDTH: u16 = 9;
+const NEXT_WIDTH: u16 = 8;
+const PANEL_BODY_WIDTH: u16 = HOLD_WIDTH + 1 + GRID_WIDTH + 1 + NEXT_WIDTH;
+pub const PLAYER_PANEL_WIDTH: u16 = PANEL_BODY_WIDTH + 2;
 pub const PLAYER_PANEL_HEIGHT: u16 = 22;
 pub const MATCH_WIDTH: u16 = PLAYER_PANEL_WIDTH * 2 + 1;
 pub const MATCH_HEIGHT: u16 = 1 + PLAYER_PANEL_HEIGHT;
 pub const MATCH_STACKED_HEIGHT: u16 = 1 + PLAYER_PANEL_HEIGHT * 2;
-
-const GRID_WIDTH: u16 = 20;
-const HOLD_WIDTH: u16 = 9;
-const NEXT_WIDTH: u16 = 6;
-const PANEL_BODY_WIDTH: u16 = HOLD_WIDTH + 1 + GRID_WIDTH + 1 + NEXT_WIDTH;
+const MINI_CELL_WIDTH: u16 = 2;
 const MAX_NEXT_SHOWN: usize = 6;
 
 pub fn match_panel_height(width: u16) -> u16 {
@@ -282,19 +282,11 @@ fn render_grid(buf: &mut Buffer, area: Rect, board: &Board) {
 fn render_hold_column(buf: &mut Buffer, area: Rect, player: &PlayerSnapshot) {
     put_centered(buf, area, 0, "HOLD", theme::accent_style());
     match player.hold {
-        Some(piece) => render_mini_piece(buf, area, 2, 1, piece, true),
+        Some(piece) => render_mini_piece(buf, area, 1, piece),
         None => put_centered(buf, area, 1, "none", theme::muted_style()),
     }
     put_centered(buf, area, 4, "CURRENT", theme::accent_style());
-    put(
-        buf,
-        area,
-        area.x + 4,
-        area.y + 5,
-        &player.current.name().to_string(),
-        theme::piece_text_style(player.current.code()),
-    );
-    render_mini_piece(buf, area, 2, 6, player.current, true);
+    render_mini_piece(buf, area, 5, player.current);
     put_centered(buf, area, 9, "STATS", theme::muted_style());
     let stats = [
         ("atk", compact_count(player.attack)),
@@ -326,40 +318,27 @@ fn render_next_column(buf: &mut Buffer, area: Rect, player: &PlayerSnapshot) {
         if row + 1 >= area.height {
             break;
         }
-        render_mini_piece(buf, area, 0, row, *piece, false);
-        put(
-            buf,
-            area,
-            area.x + 5,
-            area.y + row,
-            &piece.name().to_string(),
-            theme::piece_text_style(piece.code()),
-        );
+        render_mini_piece(buf, area, row, *piece);
     }
 }
 
-fn render_mini_piece(
-    buf: &mut Buffer,
-    area: Rect,
-    anchor_x: u16,
-    anchor_y: u16,
-    piece: Piece,
-    centered: bool,
-) {
+fn render_mini_piece(buf: &mut Buffer, area: Rect, anchor_y: u16, piece: Piece) {
     let cells = piece_cells(piece);
     let shape_width = cells.iter().map(|(x, _)| *x as u16 + 1).max().unwrap_or(0);
-    let box_x = if centered { anchor_x } else { anchor_x + 1 };
-    let base_x = box_x + (4u16.saturating_sub(shape_width)) / 2;
-    let base_y = anchor_y;
+    let pixel_width = shape_width * MINI_CELL_WIDTH;
+    let base_x = area.x + area.width.saturating_sub(pixel_width) / 2;
+    let base_y = area.y.saturating_add(anchor_y);
     let style = Style::new()
         .fg(theme::piece_color(piece.code()))
         .add_modifier(ratatui::style::Modifier::BOLD);
     for &(cx, cy) in cells {
-        let x = area.x + base_x + cx as u16;
-        let y = area.y + base_y + cy as u16;
-        if in_rect(area, x, y) {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_symbol("█").set_style(style);
+        let x = base_x + cx as u16 * MINI_CELL_WIDTH;
+        let y = base_y + cy as u16;
+        for offset in 0..MINI_CELL_WIDTH {
+            if in_rect(area, x + offset, y) {
+                if let Some(cell) = buf.cell_mut((x + offset, y)) {
+                    cell.set_symbol("█").set_style(style);
+                }
             }
         }
     }
@@ -492,7 +471,9 @@ mod tests {
         MatchSnapshot {
             platform: Platform::Toj,
             label: "duel".to_string(),
+            match_key: 1,
             turn: 7,
+            finished: false,
             first,
             second,
         }
@@ -517,6 +498,45 @@ mod tests {
         assert!(text.contains("atk"), "{text}");
         assert!(text.contains("12"), "{text}");
         assert!(text.contains("STATS"), "{text}");
+    }
+
+    #[test]
+    fn mini_pieces_use_two_wide_cells_without_piece_name_labels() {
+        let player = player_with(
+            Board::new(),
+            Piece::L,
+            Some(Piece::I),
+            vec![Piece::O, Piece::T, Piece::Z],
+        );
+        let buffer = render_buffer(PLAYER_PANEL_WIDTH, PLAYER_PANEL_HEIGHT, |frame| {
+            render_player(frame, frame.area(), &player, "first");
+        });
+        let hold_cell = &buffer[(1, 2)];
+        let hold_neighbor = &buffer[(2, 2)];
+        assert_eq!(hold_cell.symbol(), "█");
+        assert_eq!(hold_neighbor.symbol(), "█");
+        assert_eq!(hold_cell.fg, theme::piece_color(Piece::I.code()));
+        assert_eq!(hold_neighbor.fg, theme::piece_color(Piece::I.code()));
+        for y in 2..5 {
+            for x in 1..10 {
+                assert!(matches!(buffer[(x, y)].symbol(), " " | "█"));
+            }
+        }
+        for y in 6..8 {
+            for x in 1..10 {
+                assert!(matches!(buffer[(x, y)].symbol(), " " | "█"));
+            }
+        }
+        let next_x = 1 + HOLD_WIDTH + 1 + GRID_WIDTH + 1;
+        for y in 2..1 + PLAYER_PANEL_HEIGHT - 2 {
+            for x in next_x..next_x + NEXT_WIDTH {
+                assert!(
+                    matches!(buffer[(x, y)].symbol(), " " | "█"),
+                    "unexpected {:?} in next column at {x},{y}",
+                    buffer[(x, y)].symbol()
+                );
+            }
+        }
     }
 
     #[test]

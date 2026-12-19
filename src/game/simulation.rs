@@ -17,6 +17,26 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub type SnapshotObserver<'a> = &'a (dyn Fn(MatchSnapshot) + Send + Sync);
 
+fn match_key(platform: Platform, label: &str, seed_first: u64, seed_second: u64) -> u64 {
+    let mut key = 0xcbf2_9ce4_8422_2325u64;
+    let parts = [platform.as_str().as_bytes(), label.as_bytes()];
+    for part in parts {
+        for byte in part {
+            key ^= u64::from(*byte);
+            key = key.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    for byte in seed_first
+        .to_le_bytes()
+        .into_iter()
+        .chain(seed_second.to_le_bytes())
+    {
+        key ^= u64::from(byte);
+        key = key.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    key
+}
+
 struct PieceStream {
     rng: Mt19937_64,
     next: Vec<Piece>,
@@ -270,14 +290,18 @@ fn play_turns<R: PlatformRules>(
     let mut first = PlayerRuntime::<R>::new(first_session, first_options, job.seed_first);
     let mut second = PlayerRuntime::<R>::new(second_session, second_options, job.seed_second);
     let options: &MatchOptions = &job.options;
+    let key = match_key(job.platform, &job.label, job.seed_first, job.seed_second);
     for turn in 0..options.moves {
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
+        first.stream.fill::<R>(first.lookahead);
+        second.stream.fill::<R>(second.lookahead);
         let first_attack = first.take_move(engine, cancel)?;
         if R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
         }
+        emit_snapshot::<R>(observer, key, job, turn + 1, false, &first, &second);
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
@@ -286,16 +310,9 @@ fn play_turns<R: PlatformRules>(
         if !R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
         }
-        if let Some(observer) = observer {
-            observer(MatchSnapshot {
-                platform: R::PLATFORM,
-                label: job.label.clone(),
-                turn: turn + 1,
-                first: first.snapshot(),
-                second: second.snapshot(),
-            });
-        }
-        if first.stats.dead || second.stats.dead {
+        let finished = first.stats.dead || second.stats.dead || turn + 1 == options.moves;
+        emit_snapshot::<R>(observer, key, job, turn + 1, finished, &first, &second);
+        if finished {
             break;
         }
     }
@@ -303,6 +320,29 @@ fn play_turns<R: PlatformRules>(
         first: first.stats,
         second: second.stats,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_snapshot<R: PlatformRules>(
+    observer: Option<SnapshotObserver<'_>>,
+    key: u64,
+    job: &MatchJob,
+    turn: u64,
+    finished: bool,
+    first: &PlayerRuntime<R>,
+    second: &PlayerRuntime<R>,
+) {
+    if let Some(observer) = observer {
+        observer(MatchSnapshot {
+            platform: R::PLATFORM,
+            label: job.label.clone(),
+            match_key: key,
+            turn,
+            finished,
+            first: first.snapshot(),
+            second: second.snapshot(),
+        });
+    }
 }
 
 #[cfg(test)]

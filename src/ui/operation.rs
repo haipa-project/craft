@@ -80,6 +80,8 @@ pub struct OperationState {
     snapshot: Snapshot,
     logs: LogRing,
     board: Option<MatchSnapshot>,
+    featured_match: Option<u64>,
+    show_board: bool,
     active_pane: OperationPane,
 }
 
@@ -90,6 +92,8 @@ impl OperationState {
             snapshot: Snapshot::default(),
             logs: LogRing::default(),
             board: None,
+            featured_match: None,
+            show_board: true,
             active_pane: OperationPane::Tables,
         }
     }
@@ -115,6 +119,10 @@ impl OperationState {
         self.board.as_ref()
     }
 
+    pub fn board_enabled(&self) -> bool {
+        self.show_board
+    }
+
     pub fn active_pane(&self) -> OperationPane {
         self.active_pane
     }
@@ -128,11 +136,26 @@ impl OperationState {
     }
 
     pub fn apply_board(&mut self, snapshot: MatchSnapshot) {
+        if let Some(featured) = self.featured_match {
+            if featured != snapshot.match_key {
+                return;
+            }
+        } else {
+            self.featured_match = Some(snapshot.match_key);
+        }
+        if snapshot.finished {
+            self.featured_match = None;
+        }
         self.board = Some(snapshot);
     }
 
     pub fn clear_board(&mut self) {
         self.board = None;
+        self.featured_match = None;
+    }
+
+    pub fn toggle_board(&mut self) {
+        self.show_board = !self.show_board;
     }
 
     pub fn toggle_pane(&mut self) {
@@ -154,7 +177,11 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
     }
     let lines = wrap_status_lines(status_lines(state, area.width), area.width);
     let natural = lines.len().max(1) as u16;
-    let board = state.board();
+    let board = if state.show_board {
+        state.board()
+    } else {
+        None
+    };
     let board_height = match_panel_height(area.width);
     let board_candidate = board.is_some() && area.width >= 20 && area.height > board_height;
     let mut status_height = natural.min(area.height);
@@ -449,13 +476,22 @@ fn format_duration(ms: u64) -> String {
 
 fn footer_line(state: &OperationState, show_tab_hint: bool) -> Line<'static> {
     let tab_hint = if show_tab_hint { "tab pane  ·  " } else { "" };
+    let board_hint = if state.board().is_some() {
+        if state.show_board {
+            "b hide board  ·  "
+        } else {
+            "b show board  ·  "
+        }
+    } else {
+        ""
+    };
     let quit = if state.is_finished() {
         "enter/esc/q close"
     } else {
         "esc/q stop"
     };
     Line::from(Span::styled(
-        format!("{tab_hint}{quit}"),
+        format!("{board_hint}{tab_hint}{quit}"),
         theme::muted_style(),
     ))
 }
@@ -1024,7 +1060,9 @@ mod tests {
         MatchSnapshot {
             platform: Platform::Toj,
             label: "exhibition".to_string(),
+            match_key: 1,
             turn: 12,
+            finished: false,
             first,
             second,
         }
@@ -1191,6 +1229,44 @@ mod tests {
         state.clear_board();
         let buffer = render_operation_buffer(140, 45, &state);
         assert!(!buffer_text(&buffer).contains("HOLD"));
+    }
+
+    #[test]
+    fn board_pins_featured_match_until_finished_and_toggles_visibility() {
+        let mut state = OperationState::new("tune");
+        state.apply_snapshot(sample_snapshot());
+        let first = sample_board_snapshot();
+        let mut other = first.clone();
+        other.match_key = 2;
+        other.label = "other match".to_string();
+        state.apply_board(first);
+        let mut turn2 = other.clone();
+        turn2.match_key = 1;
+        turn2.label = "exhibition".to_string();
+        turn2.turn = 13;
+        state.apply_board(turn2);
+        assert_eq!(state.board().unwrap().turn, 13);
+        state.apply_board(other.clone());
+        assert_eq!(state.board().unwrap().turn, 13);
+        let text = buffer_text(&render_operation_buffer(140, 45, &state));
+        assert!(text.contains("HOLD"), "{text}");
+        assert!(text.contains("b hide board"), "{text}");
+        state.toggle_board();
+        assert!(!state.board_enabled());
+        let text = buffer_text(&render_operation_buffer(140, 45, &state));
+        assert!(!text.contains("HOLD"), "{text}");
+        assert!(text.contains("b show board"), "{text}");
+        state.toggle_board();
+        assert!(state.board_enabled());
+        let mut finished = state.board().unwrap().clone();
+        finished.turn = 14;
+        finished.finished = true;
+        state.apply_board(finished);
+        let mut other_turn = other;
+        other_turn.turn = 1;
+        state.apply_board(other_turn);
+        assert_eq!(state.board().unwrap().match_key, 2);
+        assert_eq!(state.board().unwrap().turn, 1);
     }
 
     #[test]

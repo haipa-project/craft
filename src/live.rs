@@ -21,7 +21,9 @@ pub struct PlayerSnapshot {
 pub struct MatchSnapshot {
     pub platform: Platform,
     pub label: String,
+    pub match_key: u64,
     pub turn: u64,
+    pub finished: bool,
     pub first: PlayerSnapshot,
     pub second: PlayerSnapshot,
 }

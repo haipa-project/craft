@@ -342,6 +342,40 @@ fn running_escape_stops_worker_and_ctrl_c_exits() {
 }
 
 #[test]
+fn running_keys_toggle_board_and_panes() {
+    let mut app = test_dashboard();
+    running_with_worker(&mut app, |cancel| {
+        while !cancel.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    assert!(app.running.as_ref().unwrap().state.board_enabled());
+    assert_eq!(
+        app.handle_running_key(&key(KeyCode::Char('b'))),
+        RunningControl::Continue
+    );
+    assert!(!app.running.as_ref().unwrap().state.board_enabled());
+    assert_eq!(
+        app.running.as_ref().unwrap().state.active_pane(),
+        crate::ui::operation::OperationPane::Tables
+    );
+    assert_eq!(
+        app.handle_running_key(&key(KeyCode::Tab)),
+        RunningControl::Continue
+    );
+    assert_eq!(
+        app.running.as_ref().unwrap().state.active_pane(),
+        crate::ui::operation::OperationPane::Logs
+    );
+    assert_eq!(
+        app.handle_running_key(&key(KeyCode::Esc)),
+        RunningControl::ReturnSetup
+    );
+    assert!(app.running.is_none());
+}
+
+#[test]
 fn configured_pages_render_compare_and_connect_fields() {
     let mut app = Dashboard::new(TuiConfig::default(), None, None);
     app.switch_page(Page::Connect);

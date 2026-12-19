@@ -12,7 +12,7 @@ use crate::live::MatchSnapshot;
 use crate::progress::{Reporter, Snapshot};
 use crate::ui::operation::{render_operation, OperationState};
 
-const TICK: Duration = Duration::from_millis(100);
+const TICK: Duration = Duration::from_millis(33);
 
 pub(crate) enum UiMessage {
     Snapshot(Box<Snapshot>),
@@ -104,8 +104,12 @@ where
         if !running {
             if event::poll(TICK).context("cannot poll terminal events")? {
                 if let Event::Key(key) = event::read().context("cannot read terminal event")? {
-                    if is_key_press(&key) && is_close_key(&key) {
-                        break;
+                    if is_key_press(&key) {
+                        if is_board_key(&key) {
+                            state.toggle_board();
+                        } else if is_close_key(&key) {
+                            break;
+                        }
                     }
                 }
             }
@@ -129,6 +133,9 @@ where
                     }
                     if key.code == KeyCode::Tab {
                         state.toggle_pane();
+                    }
+                    if is_board_key(&key) {
+                        state.toggle_board();
                     }
                 }
                 Event::Key(_)
@@ -202,6 +209,12 @@ fn is_close_key(key: &KeyEvent) -> bool {
         )
 }
 
+fn is_board_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('b') | KeyCode::Char('B'))
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,7 +240,9 @@ mod tests {
         MatchSnapshot {
             platform: Platform::Toj,
             label: "test".to_string(),
+            match_key: 1,
             turn: 1,
+            finished: false,
             first: player.clone(),
             second: player,
         }
@@ -272,6 +287,10 @@ mod tests {
         assert!(is_close_key(&esc));
         assert!(is_close_key(&enter));
         assert!(!is_close_key(&plain_c));
+        let board = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE);
+        let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert!(is_board_key(&board));
+        assert!(!is_board_key(&ctrl_b));
     }
 
     #[test]
