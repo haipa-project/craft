@@ -1,0 +1,152 @@
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use haipa_tune::engine::{probe_engine, EngineClient};
+use haipa_tune::game::runner::run_batch;
+use haipa_tune::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
+use haipa_tune::platform::Platform;
+
+fn engine_binary() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("HAIPA_ENGINE") {
+        if !path.is_empty() {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
+    if default.is_file() {
+        return Some(default);
+    }
+    eprintln!(
+        "skipping engine integration test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
+    );
+    None
+}
+
+#[test]
+fn handshake_reports_all_platforms() {
+    let Some(binary) = engine_binary() else {
+        return;
+    };
+    let client = EngineClient::spawn(&binary).expect("engine handshake");
+    let handshake = client.handshake();
+    assert_eq!(handshake.protocol, "haipa-engine");
+    assert_eq!(handshake.version, 1);
+    let toj = client.platform_info(Platform::Toj).unwrap();
+    let botris = client.platform_info(Platform::Botris).unwrap();
+    let io = client.platform_info(Platform::Io).unwrap();
+    assert_eq!(toj.theta_dim, 247);
+    assert_eq!(botris.theta_dim, 156);
+    assert_eq!(io.theta_dim, 193);
+    assert_eq!(toj.topout_height, Some(20));
+    assert_eq!(botris.topout_height, None);
+    assert_eq!(io.lookahead_cap, Some(5));
+    assert_eq!(toj.search_defaults.sigma, 3.0);
+    assert_eq!(io.search_defaults.peak, 0.95);
+}
+
+#[test]
+fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
+    let Some(binary) = engine_binary() else {
+        return;
+    };
+    let handshake = probe_engine(&binary).expect("engine probe");
+    let options = MatchOptions {
+        moves: 8,
+        iters: 20,
+        maxdepth: 4,
+        ..MatchOptions::default()
+    };
+    let expected = [
+        (
+            Platform::Toj,
+            PlayerResult {
+                attack: 2,
+                raw_attack: 2,
+                clear: 1,
+                moves: 8,
+                dead: false,
+            },
+            PlayerResult {
+                attack: 4,
+                raw_attack: 4,
+                clear: 2,
+                moves: 8,
+                dead: false,
+            },
+        ),
+        (
+            Platform::Botris,
+            PlayerResult {
+                attack: 2,
+                raw_attack: 2,
+                clear: 1,
+                moves: 8,
+                dead: false,
+            },
+            PlayerResult {
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
+                moves: 8,
+                dead: false,
+            },
+        ),
+        (
+            Platform::Io,
+            PlayerResult {
+                attack: 4,
+                raw_attack: 4,
+                clear: 2,
+                moves: 8,
+                dead: false,
+            },
+            PlayerResult {
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
+                moves: 8,
+                dead: false,
+            },
+        ),
+    ];
+    for (platform, expected_first, expected_second) in expected {
+        let theta = handshake.platform(platform).unwrap().default_theta.clone();
+        let job = MatchJob {
+            platform,
+            theta_first: theta.clone(),
+            theta_second: theta,
+            seed_first: 3,
+            seed_second: 7,
+            options: options.clone(),
+            label: format!("mirror-{platform}"),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let first = run_batch(
+            &binary,
+            std::slice::from_ref(&job),
+            1,
+            cancel.clone(),
+            None,
+            None,
+        )
+        .expect("first batch");
+        let second = run_batch(&binary, std::slice::from_ref(&job), 1, cancel, None, None)
+            .expect("second batch");
+        assert_eq!(
+            first, second,
+            "{platform} mirror match must be deterministic"
+        );
+        assert_eq!(
+            first[0],
+            MatchResult {
+                first: expected_first,
+                second: expected_second
+            },
+            "{platform} match result must match the validated C++ MatchSim parity result"
+        );
+    }
+}

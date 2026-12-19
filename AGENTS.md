@@ -1,0 +1,99 @@
+# AGENTS.md
+
+## Project
+
+`haipa-tune` is the standalone Rust counterpart of the tuning, comparison, distribution and TUI tooling that formerly lived in haipa's Go tree. It owns game rules and match simulation, the CMA-ES tuner, theta comparison, distributed connect host/helper/scan, and the Ratatui dashboard with a colored live-match board.
+
+The Tetris engine and its move search/eval stay in the sibling `haipa` C++ repository. `haipa-tune` spawns the compiled `haipa_engine` binary and speaks the newline-delimited JSON `haipa-engine` v1 protocol over its stdin/stdout. `PROTOCOL.md` is authoritative for both the engine and connect wire protocols.
+
+## Architecture
+
+```
+src/platform.rs    toj | botris | io enum shared by everything
+src/theta.rs       little-endian f64 theta IO, defaults/zero/file resolution, atomic writes
+src/protocol.rs    haipa-engine v1 request/result types and validation
+src/engine/        stdio engine process client, handshake/version check, session/move calls, probe
+src/rules/         Rust-owned game rules and mechanics
+  board.rs         10x24 colored board, placement, line clears, garbage rise
+  piece.rs         piece enum, cell codes, preview shapes
+  rng.rs           C++-compatible mt19937_64, mixed_seed, uniform helpers, bag shuffle
+  toj.rs           toj attack/combo/b2b, packets, cancel, garbage rise, top-out
+  botris.rs        botris attack, two-slot garbage queue, piece-count multiplier, messiness
+  io.rs            tetr.io season 2 attack, 16-entry garbage queue with delays, tick/rise
+  mod.rs           PlatformRules trait and TurnOutcome
+src/live.rs        live player/match snapshots for board rendering
+src/progress.rs    Reporter trait, snapshots, metrics/tables, PlainReporter/DiscardReporter
+src/game/          MatchOptions/MatchJob/MatchResult, score_result, session-based match simulation, local batch runner
+src/cmaes/         active CMA-ES optimizer with JSON state and save/restore
+src/tuner/         CMA-ES anchor-pool tuner, checkpoint/resume, diagnostics, tables, live board observer
+src/compare/       duel + seat self-match comparison, z statistics, verdict/bar, reporter updates
+src/connect/       haipa-connect v1 host server, helper client, fingerprint, scan
+src/ui/            colored board/match widgets, operation view, setup/running dashboard, operation TUI runner, typed config
+src/cli.rs         clap commands (tune, compare, connect, tui), plain/TUI dispatch, theta resolution
+src/main.rs        binary entry point and signal wiring
+tests/             engine-gated integration tests and CLI smoke tests
+```
+
+### Boundaries and design rules
+
+- Rules own board, pieces, bags, attacks, garbage, top-out, and turn resolution. The engine owns move generation, reachability, search, evaluation and spin tagging; it returns an authoritative placement (`cells`) and spin. `haipa-tune` applies placements from the engine. Do not duplicate search/reachability in Rust.
+- Engine calls are per move and per seat. A match opens two engine sessions (`session_open`), keeps them for the match so engine state (TT cache, bag tracker, last-clear/predicted board) persists like a C++ match seat, and closes them at the end. Sessions are fresh per match.
+- The Rust simulation was validated move-for-move against the pre-port C++ `MatchSim`/match API across all three platforms and many seeds (identical attack/clear/moves/dead). Changes to rules, garbage order, RNG call order, session configuration, or protocol fields can break that parity; add golden tests when touching them.
+- `Reporter` is the only channel from long-running operations to the TUI or plain output. Operations never touch terminal state directly. Live match board frames go through `Reporter::board`.
+- `MatchOptions` is the single source of truth for search overrides. `seat_options` resolves explicit per-seat `SeatOptions` against handshake `search_defaults`; the protocol has no sentinel zeroes. Option validation limits match the engine: moves 1..=10000, iters 1..=100000, maxdepth 1..=12, sigma (0,64], peak (0,2], halt 51..=100, tt_bits 8..=20.
+- Tuner and compare execute matches through `game::runner` (`run_batch` local workers) or, with `--listen`, through `connect::Server::run_batch` so local workers and remote helpers share one submission path. Do not add another match execution path.
+- Connect uses JSON-lines on TCP with `probe`/`hello`/`work`/`submit`. It is version 1, incompatible with the retired Go gob/net/rpc protocol. The host owns job IDs, the queue, a local reserve pool, requeue on disconnect, at-most-once completion, and local shadowing of slow delegated jobs; the helper runs one TCP connection per worker (`hello workers=1`) with per-worker reserve buffers and a watchdog probe every 250 ms.
+- Fingerprints are the 16-digit lowercase FNV-1a digest from the PROTOCOL.md mirror self-play definition, computed through the same Rust runner and engine binary as real matches. Host and helper must have compatible engine behavior and rules.
+- TUI: `haipa-tune` with no subcommand (or `tui`) opens the dashboard with Tune/Compare/Connect tabs. On a TTY, `tune` and `compare` and `connect` use the live operation view; `--plain` or non-TTY uses plain log lines. The board view is the two-player match panel with hold on the left, 10x20 grid, and next queue on the right, colored per piece; it is fed only by real match snapshots.
+
+## Commands
+
+| Action | Command |
+| --- | --- |
+| Build | `cargo build --release` |
+| Test | `cargo test` (engine-gated tests skip with a message when no engine is found) |
+| Format | `cargo fmt --check` (or `cargo fmt`) |
+| Lint | `cargo clippy --all-targets -- -D warnings` |
+| TUI | `cargo run --release -- --engine /path/to/haipa_engine` (or `tui`) |
+| Tune | `cargo run --release -- tune --engine /path/to/haipa_engine --platform toj --state cmaes_state.json --anchor-output best.bin` |
+| Tune listen | add `--listen 127.0.0.1:4321 [--reserve N]`; helpers join with `haipa-tune connect 127.0.0.1:4321 --engine /path/to/haipa_engine` |
+| Compare | `cargo run --release -- compare defaults defaults 128 1 --platform toj --engine /path/to/haipa_engine` |
+| Helper | `cargo run --release -- connect 127.0.0.1:4321 --workers 8 --engine /path/to/haipa_engine` |
+| Scan | `cargo run --release -- connect --scan --engine /path/to/haipa_engine` |
+
+`--engine` is global and resolved from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. Build the engine in the haipa checkout with `cmake --build build --target haipa_engine`; it lives at `build/haipa_engine`.
+
+### Tune flags
+
+`--platform toj|botris|io` (default toj), `--threads N` (0/omitted = cpu_count-1), `--anchors N` (8), `--matches-per-anchor N` (8), `--promote-cap N` (0 = unlimited), `--position-start X` (0.3), `--center defaults|zero|file`, `--anchor defaults|zero|file`, `--state FILE` (cmaes_state.json), `--anchor-output FILE`, `--listen ADDR`, `--reserve N` (requires `--listen`), plus search overrides `--iters N`, `--moves N`, `--maxdepth N`, `--sigma X`, `--peak X`, `--halt N`, `--tt-bits N`. No generation cap; stop with interruption. State is new Rust schema version 1 (not Go state v18), checkpointed atomically after every match and generation; resume works after interruption or crash. Candidate/anchor tables, null ceiling, top_z, rank rho, split-half and per-block reliability are reported as in the Go tuner; promoteCap anchor-count accounting uses actual capped pool growth.
+
+### Compare flags
+
+`compare FIRST SECOND [GAMES=128] [SEEDS=comma list] [ITERS_FIRST] [ITERS_SECOND]` with `--platform`, `--iters`, `--moves`, `--maxdepth-first/second`, `--sigma-first/second`, `--peak-first/second`, `--halt-first/second`, `--tt-bits-first/second`, `--threads`, `--listen`, `--reserve`. `defaults`, `zero`, or a theta file may be used. Seeds are deterministic from each seed value (ChaCha8 seed pairs shared by duel and seat phases). The seat baseline applies the first seat's effective options to both seats (including maxdepth and TT bits), intentionally fixing the Go omission. Output/log lines preserve the Go format: per-seed line, pooled line, attack per piece, verdict (raw z +-2), and the adoption bar (`>=2 seeds`, `>=128 games`, seat-adjusted z >=3 on every seed).
+
+### UI keys
+
+Dashboard: `1/2/3` or Tab/Shift+Tab switch pages while browsing; arrows or j/k move focus; Enter edits/toggles/cycles; Left/Right cycle platform or move text cursor; Esc cancels an edit; Ctrl+S saves config (also commits an active edit); `r`/F5 validates and starts the active page; `?` toggles help; `q`/Esc/Ctrl+C quit while browsing (while editing, printable keys are text). Config is typed and stored at `$XDG_CONFIG_HOME/haipa-tune/tui.json` (or `~/.config/haipa-tune/tui.json`) with 0600 permissions; malformed/future files are not overwritten and warnings are shown. During a run the operation view shows status, tables, logs and the live board: Esc/q cancels and returns to setup, Ctrl+C cancels and exits, normal completion stays until Enter/Esc/q. CLI operation view keys: Tab toggles panes, Esc/q/Ctrl+C cancels, final view closes with Enter/Esc/q.
+
+## Rules
+
+- No code comments (only legal headers and rarely a genuinely non-obvious why, e.g. the compare seat-baseline divergence note). Tests are mostly self-describing; no stale comments.
+- No fallback paths that silently hide failure. If engine, protocol, state or a theta is wrong, return an error with context. One implementation, one code path.
+- Modularity over DRY: modules own their state and coordinate through the types above. Prefer small self-contained modules over cross-module sharing that couples unrelated modes.
+- Prefer maintained crates for JSON, CLI, TUI, RNG and math; game rules and CMA-ES math stay in this repository because they define behavior and state formats.
+- Do not commit generated files. `target/`, `cmaes_state.json`, theta outputs and scratch probes are not deliverables.
+
+## Tests
+
+`cargo test` runs 236 library tests plus engine-gated integration tests. Engine-gated tests find the engine via `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when absent they print a skip reason and pass (CI works standalone). Coverage highlights:
+
+- `rules::` pins mt19937_64 vs C++ vectors, bag shuffles, attack/combo/b2b/PC tables, garbage queues/delays/rise order, TOJ packet cancellation, botris multiplier/quirks, IO season-2 surge and zero-amount garbage.
+- `protocol::` and `engine::`/tests pin JSON field names, handshake/version checks, move/cell placement, session persistence, and golden match parity results (toj/botris/io 8 moves, 20 iters, maxdepth 4, seeds 3/7).
+- `cmaes::` and `tuner::` pin optimizer updates, exact JSON state roundtrip/next-ask, scoring, anchor promotion/caps, diagnostics, resume validation and byte-identical unfinished-generation resume (engine-gated).
+- `compare::` pins summaries, seat-adjusted z, seat-baseline option resolution, determinism, seed sensitivity, identical-theta zero seat effect, multi-seed pooling, and listen-vs-local equality (engine-gated).
+- `connect::` pins wire protocol, fingerprint stability/format, remote dispatch equal to local, disconnect requeue, reserve, shadow at-most-once, stop probe, helper retry/cancel, scan math; most integration tests are engine-gated.
+- `ui::` pins colored board rendering (HOLD left/NEXT right, overflow, two players, narrow stacking), operation view, table/log panes, dashboard form navigation/editing/config building, config persistence/migration/warnings, and runner key behavior.
+
+## Git
+
+- `main` is the working branch. Commit only green trees, one logical change per commit, concise message. Do not commit unrelated or generated files.

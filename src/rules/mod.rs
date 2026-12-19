@@ -1,0 +1,156 @@
+pub mod board;
+pub mod botris;
+pub mod io;
+pub mod piece;
+pub mod rng;
+pub mod toj;
+
+pub use board::{Board, Cell, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE, VISIBLE_HEIGHT};
+pub use botris::{BotrisAttack, BotrisBattle, BotrisGarbage, BotrisGarbageQueue, BotrisRules};
+pub use io::{IoAttack, IoBattle, IoConfig, IoGarbage, IoGarbageQueue, IoRules, Season};
+pub use piece::{piece_cells, Piece, Spin};
+pub use rng::{make_bag, mixed_seed, shuffle, uniform_below, uniform_unit, Mt19937_64};
+pub use toj::{TojBattle, TojRules};
+
+use serde_json::Value;
+
+use crate::platform::Platform;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnOutcome {
+    pub attack: u64,
+    pub raw_attack: u64,
+    pub outgoing: u64,
+    pub dead: bool,
+}
+
+pub trait PlatformRules {
+    type Battle: Clone + Default + Send;
+    const PLATFORM: Platform;
+    const VISIBLE_HEIGHT: usize;
+    const TOPOUT_HEIGHT: Option<usize>;
+    const LOOKAHEAD_CAP: Option<usize>;
+    const DELIVER_IMMEDIATELY: bool;
+
+    fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7];
+    fn topout(cells: &[[i32; 2]]) -> bool;
+    fn resolve_turn(
+        battle: &mut Self::Battle,
+        board: &mut Board,
+        clear: usize,
+        spin: Spin,
+        perfect_clear: bool,
+        garbage_rng: &mut Mt19937_64,
+    ) -> TurnOutcome;
+    fn receive(battle: &mut Self::Battle, attack: u64);
+    fn engine_state(battle: &Self::Battle) -> Value;
+    fn display_counters(battle: &Self::Battle) -> (i32, i32, i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assert_rules<R: PlatformRules>()
+    where
+        R::Battle: Clone + Default + Send,
+    {
+        let state = R::engine_state(&R::Battle::default());
+        assert!(state.is_object());
+    }
+
+    #[test]
+    fn platform_constants() {
+        assert_eq!(TojRules::PLATFORM, Platform::Toj);
+        assert_eq!(TojRules::VISIBLE_HEIGHT, 20);
+        assert_eq!(TojRules::TOPOUT_HEIGHT, Some(20));
+        assert_eq!(TojRules::LOOKAHEAD_CAP, None);
+        const {
+            assert!(!TojRules::DELIVER_IMMEDIATELY);
+        }
+
+        assert_eq!(BotrisRules::PLATFORM, Platform::Botris);
+        assert_eq!(BotrisRules::VISIBLE_HEIGHT, 20);
+        assert_eq!(BotrisRules::TOPOUT_HEIGHT, None);
+        assert_eq!(BotrisRules::LOOKAHEAD_CAP, None);
+        const {
+            assert!(!BotrisRules::DELIVER_IMMEDIATELY);
+        }
+
+        assert_eq!(IoRules::PLATFORM, Platform::Io);
+        assert_eq!(IoRules::VISIBLE_HEIGHT, 20);
+        assert_eq!(IoRules::TOPOUT_HEIGHT, None);
+        assert_eq!(IoRules::LOOKAHEAD_CAP, Some(5));
+        const {
+            assert!(IoRules::DELIVER_IMMEDIATELY);
+        }
+    }
+
+    #[test]
+    fn battle_types_satisfy_trait_bounds() {
+        assert_rules::<TojRules>();
+        assert_rules::<BotrisRules>();
+        assert_rules::<IoRules>();
+    }
+
+    #[test]
+    fn trait_topout_matches_constants() {
+        let cells = [[4, 0], [5, 0], [6, 0], [5, 1]];
+        assert!(!TojRules::topout(&cells));
+        assert!(!BotrisRules::topout(&cells));
+        assert!(!IoRules::topout(&cells));
+        let high = [[4, 20], [5, 20], [6, 20], [5, 21]];
+        assert!(TojRules::topout(&high));
+        assert!(!BotrisRules::topout(&high));
+        assert!(!IoRules::topout(&high));
+    }
+
+    #[test]
+    fn trait_make_bag_matches_shared_sequence() {
+        let mut a = Mt19937_64::new(7);
+        let mut b = Mt19937_64::new(7);
+        let mut c = Mt19937_64::new(7);
+        let mut d = Mt19937_64::new(7);
+        for _ in 0..4 {
+            let expected = make_bag(&mut a);
+            assert_eq!(TojRules::make_bag(&mut b), expected);
+            assert_eq!(BotrisRules::make_bag(&mut c), expected);
+            assert_eq!(IoRules::make_bag(&mut d), expected);
+        }
+    }
+
+    #[test]
+    fn trait_engine_state_defaults_match_protocol() {
+        assert_eq!(
+            TojRules::engine_state(&TojBattle::default()),
+            json!({"combo": 0, "b2b": false, "under_attack": 0})
+        );
+        assert_eq!(
+            BotrisRules::engine_state(&BotrisBattle::default()),
+            json!({"combo": 0, "b2b": false, "garbage": [0, 0], "multiplier": 1.0})
+        );
+        assert_eq!(
+            IoRules::engine_state(&IoBattle::default()),
+            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0})
+        );
+    }
+
+    #[test]
+    fn trait_receive_and_counters_across_platforms() {
+        let mut toj = TojBattle::default();
+        TojRules::receive(&mut toj, 128);
+        assert_eq!(TojRules::display_counters(&toj), (0, 0, 127));
+        let mut botris = BotrisBattle::default();
+        BotrisRules::receive(&mut botris, 3);
+        assert_eq!(BotrisRules::display_counters(&botris), (0, 0, 3));
+        let mut io = IoBattle::default();
+        IoRules::receive(&mut io, 0);
+        IoRules::receive(&mut io, 3);
+        assert_eq!(IoRules::display_counters(&io), (0, 0, 3));
+        assert_eq!(
+            IoRules::engine_state(&io)["garbage"],
+            json!([{"amount": 0, "delay": 1}, {"amount": 3, "delay": 1}])
+        );
+    }
+}

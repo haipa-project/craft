@@ -1,0 +1,56 @@
+# haipa-tune
+
+Standalone tuning, comparison, distribution and TUI tools for haipa Tetris engines. Game rules and match simulation live in this Rust crate; the move search and evaluation stay in the sibling [haipa](../haipa) C++ engine, exposed through the compiled `haipa_engine` stdio JSON service.
+
+The project replaces haipa's former Go tuner, compare, connect and dashboard tooling. `haipa join` and the live botris client remain in haipa; `haipa tune|compare|connect|tui` forward to this binary when `haipa-tune` is on `PATH` or `HAIPA_TUNE` is set.
+
+## Features
+
+- **Rust-owned rules and match simulation** for `toj`, `botris` and `io`: boards, 7-bag piece streams, C++-compatible `mt19937_64`/garbage RNGs, attack tables, combo/b2b, perfect clears, garbage queues and top-out, validated move-for-move against the pre-port C++ `MatchSim`.
+- **Stdio engine protocol** with handshake and versioning: `haipa-tune` spawns `haipa_engine` per worker, opens one session per match seat, and requests moves as JSON lines (`handshake`, `session_open`, `move`, `session_close`). See [PROTOCOL.md](PROTOCOL.md).
+- **CMA-ES tuner** with an anchor pool, per-match atomic checkpoints and resume, seeded balanced seats, candidate/anchor tables, null ceiling, rank reliability metrics and anchor output.
+- **Theta comparison** with duel + seat self-match on shared seed pairs, seat-adjusted z, pooled multi-seed output and an adoption bar.
+- **Distributed connect host/helper** over JSON-lines TCP: local reserve pool, helper workers, requeue on disconnect, slow-match shadowing, engine fingerprint handshake and local-network scan.
+- **Ratatui TUI** with a typed settings dashboard (Tune, Compare, Connect), live operation view, candidate/anchor tables, logs, and a colored two-player live match board with hold on the left, the 10x20 grid in the center and the next queue on the right.
+
+## Build and run
+
+Build the engine service in the haipa checkout first:
+
+```sh
+cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build build --target haipa_engine
+```
+
+Then build and run haipa-tune from this repository:
+
+```sh
+cargo build --release
+./target/release/haipa-tune --engine ../haipa/build/haipa_engine          # TUI dashboard
+./target/release/haipa-tune tune --engine ../haipa/build/haipa_engine --platform toj
+./target/release/haipa-tune compare defaults defaults 128 1 --iters 200
+./target/release/haipa-tune connect 127.0.0.1:4321 --workers 8
+```
+
+`--engine` resolves from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command.
+
+Useful TUI keys: `1/2/3` or `Tab` switch pages, arrows or `j/k` move focus, `Enter` edits/toggles, `Ctrl+S` saves, `r`/`F5` starts the active page, `q`/`Esc` goes back or quits. While running, `q`/`Esc` stops and returns to settings, `Ctrl+C` exits; `Tab` toggles panes in the operation view.
+
+## Tests
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Engine-gated tests use `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when neither exists they print a skip message and pass, so the suite runs standalone.
+
+## Documentation
+
+- [PROTOCOL.md](PROTOCOL.md): authoritative `haipa-engine` v1 and `haipa-connect` v1 wire contracts, versioning policy and fingerprint definition.
+- [AGENTS.md](AGENTS.md): architecture, module boundaries, commands and development rules.
+
+## License
+
+MIT

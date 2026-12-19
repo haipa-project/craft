@@ -1,0 +1,485 @@
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+
+use crate::compare::CompareConfig;
+use crate::connect::{self, ClientConfig};
+use crate::engine::{engine_binary, probe_engine};
+use crate::game::runner::default_threads;
+use crate::game::MatchOptions;
+use crate::platform::Platform;
+use crate::progress::{PlainReporter, Reporter};
+use crate::theta::{resolve_theta, validate_theta};
+use crate::tuner::{self, TunerConfig};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "haipa-tune",
+    version,
+    about = "Tuner, comparison, distribution and TUI for haipa Tetris engines"
+)]
+struct Cli {
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help = "Path to the haipa_engine stdio service"
+    )]
+    engine: Option<PathBuf>,
+    #[arg(long, global = true, help = "Disable the interactive terminal view")]
+    plain: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    Tune(TuneArgs),
+    Compare(CompareArgs),
+    Connect(ConnectArgs),
+    Tui,
+}
+
+#[derive(Args, Debug)]
+struct SearchFlags {
+    #[arg(long, help = "Base search iteration budget")]
+    iters: Option<u64>,
+    #[arg(long, help = "Maximum turns per match")]
+    moves: Option<u64>,
+    #[arg(long, help = "Base search depth")]
+    maxdepth: Option<u64>,
+    #[arg(long, help = "Beam spread override for both seats")]
+    sigma: Option<f64>,
+    #[arg(long, help = "Beam peak override for both seats")]
+    peak: Option<f64>,
+    #[arg(long, help = "Beam halt percent override for both seats")]
+    halt: Option<u64>,
+    #[arg(long, help = "Transposition table bits override for both seats")]
+    tt_bits: Option<u64>,
+}
+
+#[derive(Args, Debug)]
+struct TuneArgs {
+    #[arg(long, default_value = "toj")]
+    platform: Platform,
+    #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
+    threads: Option<usize>,
+    #[arg(long, default_value_t = 8)]
+    anchors: usize,
+    #[arg(long, default_value_t = 8)]
+    matches_per_anchor: usize,
+    #[arg(long, default_value_t = 0)]
+    promote_cap: usize,
+    #[arg(long, default_value_t = 0.3)]
+    position_start: f64,
+    #[arg(long, default_value = "defaults")]
+    anchor: String,
+    #[arg(long, default_value = "defaults")]
+    center: String,
+    #[arg(long, default_value = "cmaes_state.json")]
+    state: PathBuf,
+    #[arg(long)]
+    anchor_output: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "ADDR",
+        help = "Listen for connect helpers on this address"
+    )]
+    listen: Option<String>,
+    #[arg(
+        long,
+        requires = "listen",
+        value_name = "N",
+        help = "Local matches held for local workers (default: threads)"
+    )]
+    reserve: Option<usize>,
+    #[command(flatten)]
+    search: SearchFlags,
+}
+
+#[derive(Args, Debug)]
+struct CompareArgs {
+    #[arg(value_name = "THETA")]
+    first: String,
+    #[arg(value_name = "THETA")]
+    second: String,
+    #[arg(value_name = "GAMES", default_value_t = 128)]
+    games: usize,
+    #[arg(value_name = "SEEDS")]
+    seeds: Option<String>,
+    #[arg(value_name = "ITERS_FIRST")]
+    iters_first: Option<u64>,
+    #[arg(value_name = "ITERS_SECOND")]
+    iters_second: Option<u64>,
+    #[arg(long, default_value = "toj")]
+    platform: Platform,
+    #[arg(long, help = "Base search iteration budget")]
+    iters: Option<u64>,
+    #[arg(long, help = "Turns per match")]
+    moves: Option<u64>,
+    #[arg(long)]
+    maxdepth_first: Option<u64>,
+    #[arg(long)]
+    maxdepth_second: Option<u64>,
+    #[arg(long)]
+    sigma_first: Option<f64>,
+    #[arg(long)]
+    sigma_second: Option<f64>,
+    #[arg(long)]
+    peak_first: Option<f64>,
+    #[arg(long)]
+    peak_second: Option<f64>,
+    #[arg(long)]
+    halt_first: Option<u64>,
+    #[arg(long)]
+    halt_second: Option<u64>,
+    #[arg(long)]
+    tt_bits_first: Option<u64>,
+    #[arg(long)]
+    tt_bits_second: Option<u64>,
+    #[arg(long, help = "Worker threads; omitted uses cpu_count - 1")]
+    threads: Option<usize>,
+    #[arg(
+        long,
+        value_name = "ADDR",
+        help = "Listen for connect helpers on this address"
+    )]
+    listen: Option<String>,
+    #[arg(long, requires = "listen", value_name = "N")]
+    reserve: Option<usize>,
+}
+
+#[derive(Args, Debug)]
+struct ConnectArgs {
+    #[arg(long, help = "Scan the local network for compatible hosts")]
+    scan: bool,
+    #[arg(value_name = "ADDRESS")]
+    address: Option<String>,
+    #[arg(long, help = "Concurrent matches; omitted uses cpu_count - 1")]
+    workers: Option<usize>,
+    #[arg(long, value_name = "N")]
+    reserve: Option<usize>,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Consecutive failed connection attempts before giving up; 0 retries forever"
+    )]
+    retries: usize,
+}
+
+pub fn run(shutdown: Arc<AtomicBool>) -> Result<i32> {
+    let cli = Cli::parse();
+    let engine = engine_binary(cli.engine);
+    match cli.command.unwrap_or(Command::Tui) {
+        Command::Tui => {
+            crate::ui::dashboard::run(engine)?;
+            Ok(0)
+        }
+        Command::Tune(args) => run_tune(args, engine, cli.plain, shutdown),
+        Command::Compare(args) => run_compare(args, engine, cli.plain, shutdown),
+        Command::Connect(args) => run_connect(args, engine, cli.plain, shutdown),
+    }
+}
+
+fn use_tui(plain: bool) -> bool {
+    !plain && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+fn execute_operation<F>(
+    title: &'static str,
+    plain: bool,
+    shutdown: Arc<AtomicBool>,
+    operation: F,
+) -> Result<i32>
+where
+    F: FnOnce(Arc<dyn Reporter>, Arc<AtomicBool>) -> Result<()> + Send + 'static,
+{
+    if use_tui(plain) {
+        match crate::ui::run_operation_tui(title, operation) {
+            Ok(()) => Ok(0),
+            Err(error) if error.to_string().contains("interrupted") => Ok(130),
+            Err(error) => Err(error),
+        }
+    } else {
+        let reporter: Arc<dyn Reporter> = Arc::new(PlainReporter);
+        let result = operation(reporter, Arc::clone(&shutdown));
+        match result {
+            Ok(()) if shutdown.load(Ordering::SeqCst) => Ok(130),
+            Ok(()) => Ok(0),
+            Err(_error) if shutdown.load(Ordering::SeqCst) => {
+                eprintln!("haipa-tune: interrupted");
+                Ok(130)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn resolve_search_flags(flags: &SearchFlags) -> Result<MatchOptions> {
+    let mut options = MatchOptions::default();
+    if let Some(value) = flags.moves {
+        options.moves = value;
+    }
+    if let Some(value) = flags.iters {
+        options.iters = value;
+    }
+    if let Some(value) = flags.maxdepth {
+        options.maxdepth = value;
+    }
+    if let Some(value) = flags.sigma {
+        options.sigma_first = Some(value);
+        options.sigma_second = Some(value);
+    }
+    if let Some(value) = flags.peak {
+        options.peak_first = Some(value);
+        options.peak_second = Some(value);
+    }
+    if let Some(value) = flags.halt {
+        options.halt_first = Some(value);
+        options.halt_second = Some(value);
+    }
+    if let Some(value) = flags.tt_bits {
+        options.tt_bits_first = Some(value);
+        options.tt_bits_second = Some(value);
+    }
+    options.validate().map_err(|reason| anyhow!(reason))?;
+    Ok(options)
+}
+
+fn optional_theta(spec: &str, defaults: &[f64]) -> Result<Option<Vec<f64>>> {
+    if spec == "defaults" {
+        return Ok(None);
+    }
+    let values = resolve_theta(spec, defaults)?;
+    validate_theta(&values, defaults.len())?;
+    Ok(Some(values))
+}
+
+fn validate_reserve(reserve: Option<usize>) -> Result<()> {
+    if let Some(value) = reserve {
+        if value == 0 || value > connect::MAX_RESERVE {
+            bail!("reserve must be between 1 and {}", connect::MAX_RESERVE);
+        }
+    }
+    Ok(())
+}
+
+fn run_tune(
+    args: TuneArgs,
+    engine: PathBuf,
+    plain: bool,
+    shutdown: Arc<AtomicBool>,
+) -> Result<i32> {
+    let options = resolve_search_flags(&args.search)?;
+    validate_reserve(args.reserve)?;
+    if args.anchors == 0 {
+        bail!("anchors must be at least 1");
+    }
+    if args.matches_per_anchor == 0 {
+        bail!("matches-per-anchor must be at least 1");
+    }
+    if !args.position_start.is_finite() || args.position_start <= 0.0 {
+        bail!("position-start must be a finite number greater than 0");
+    }
+    let handshake = probe_engine(&engine)?;
+    let info = handshake
+        .platform(args.platform)
+        .map_err(anyhow::Error::msg)?;
+    let center = optional_theta(&args.center, &info.default_theta)?;
+    let anchor = optional_theta(&args.anchor, &info.default_theta)?;
+    let threads = args.threads.unwrap_or(0);
+    let config = TunerConfig {
+        platform: args.platform,
+        engine_binary: engine,
+        threads,
+        state_path: args.state,
+        anchor_output: args.anchor_output,
+        match_options: options,
+        matches_per_anchor: args.matches_per_anchor,
+        anchors: args.anchors,
+        promote_cap: args.promote_cap,
+        position_start: args.position_start,
+        seed: 1,
+        center,
+        anchor,
+        generations: None,
+        listen: args.listen,
+        reserve: args.reserve,
+        reporter: Arc::new(PlainReporter),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let title = "haipa-tune tune";
+    execute_operation(title, plain, shutdown, move |reporter, cancel| {
+        let mut config = config;
+        config.reporter = reporter;
+        config.cancel = cancel;
+        let outcome = tuner::run(config)?;
+        if outcome.stopped_by_cancel {
+            return Err(anyhow!("operation interrupted"));
+        }
+        Ok(())
+    })
+}
+
+fn parse_seeds(value: &str) -> Result<Vec<u64>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    trimmed
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .parse::<u64>()
+                .with_context(|| format!("invalid seed {part:?}"))
+        })
+        .collect()
+}
+
+fn run_compare(
+    args: CompareArgs,
+    engine: PathBuf,
+    plain: bool,
+    shutdown: Arc<AtomicBool>,
+) -> Result<i32> {
+    validate_reserve(args.reserve)?;
+    if args.games == 0 {
+        bail!("games must be positive");
+    }
+    let mut options = MatchOptions::default();
+    if let Some(value) = args.moves {
+        options.moves = value;
+    }
+    if let Some(value) = args.iters {
+        options.iters = value;
+    }
+    options.iters_first = args.iters_first;
+    options.iters_second = args.iters_second;
+    options.maxdepth_first = args.maxdepth_first;
+    options.maxdepth_second = args.maxdepth_second;
+    options.sigma_first = args.sigma_first;
+    options.sigma_second = args.sigma_second;
+    options.peak_first = args.peak_first;
+    options.peak_second = args.peak_second;
+    options.halt_first = args.halt_first;
+    options.halt_second = args.halt_second;
+    options.tt_bits_first = args.tt_bits_first;
+    options.tt_bits_second = args.tt_bits_second;
+    options.validate().map_err(|reason| anyhow!(reason))?;
+    let seeds = match args.seeds.as_deref() {
+        Some(value) => {
+            let seeds = parse_seeds(value)?;
+            if seeds.is_empty() {
+                bail!("seeds must not be empty");
+            }
+            Some(seeds)
+        }
+        None => None,
+    };
+    let handshake = probe_engine(&engine)?;
+    let info = handshake
+        .platform(args.platform)
+        .map_err(anyhow::Error::msg)?;
+    let first_theta = resolve_theta(&args.first, &info.default_theta)
+        .with_context(|| format!("cannot resolve first theta {}", args.first))?;
+    let second_theta = resolve_theta(&args.second, &info.default_theta)
+        .with_context(|| format!("cannot resolve second theta {}", args.second))?;
+    validate_theta(&first_theta, info.theta_dim)?;
+    validate_theta(&second_theta, info.theta_dim)?;
+    let threads = args.threads.unwrap_or(0);
+    let config = CompareConfig {
+        platform: args.platform,
+        engine_binary: engine,
+        first_theta,
+        second_theta,
+        games: args.games,
+        seeds,
+        match_options: options,
+        threads,
+        listen: args.listen,
+        reserve: args.reserve,
+        reporter: Arc::new(PlainReporter),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    execute_operation(
+        "haipa-tune compare",
+        plain,
+        shutdown,
+        move |reporter, cancel| {
+            let mut config = config;
+            config.reporter = reporter;
+            config.cancel = cancel;
+            crate::compare::run(config)?;
+            Ok(())
+        },
+    )
+}
+
+fn run_connect(
+    args: ConnectArgs,
+    engine: PathBuf,
+    plain: bool,
+    shutdown: Arc<AtomicBool>,
+) -> Result<i32> {
+    if args.scan && args.address.is_some() {
+        bail!("--scan does not take an address");
+    }
+    if !args.scan && args.address.is_none() {
+        bail!("connect needs an address or --scan");
+    }
+    let workers = args.workers.unwrap_or_else(default_threads);
+    if workers == 0 || workers > connect::MAX_WORKERS {
+        bail!("workers must be between 1 and {}", connect::MAX_WORKERS);
+    }
+    if let Some(reserve) = args.reserve {
+        if reserve == 0 || reserve > connect::MAX_RESERVE {
+            bail!("reserve must be between 1 and {}", connect::MAX_RESERVE);
+        }
+    }
+    let address_arg = args.address;
+    let scan = args.scan;
+    let reserve = args.reserve.unwrap_or(0);
+    let retries = args.retries;
+    let engine_path = engine.clone();
+    execute_operation(
+        "haipa-tune connect",
+        plain,
+        shutdown,
+        move |reporter, cancel| {
+            let address = if scan {
+                reporter.log("scanning the local network for compatible hosts...");
+                let hosts = connect::scan(&engine_path, Arc::clone(&cancel))?;
+                match hosts.len() {
+                    0 => return Err(anyhow!("no compatible hosts found on the local network")),
+                    1 => {
+                        let host = &hosts[0];
+                        reporter.log(&format!("found host {} ({})", host.address, host.platform));
+                        host.address.clone()
+                    }
+                    _ => {
+                        for host in &hosts {
+                            reporter
+                                .log(&format!("found host {} ({})", host.address, host.platform));
+                        }
+                        return Err(anyhow!("found multiple hosts; pass one as the address"));
+                    }
+                }
+            } else {
+                address_arg.context("connect needs an address")?
+            };
+            connect::run_client(ClientConfig {
+                address,
+                workers,
+                reserve,
+                max_retries: retries,
+                engine_binary: engine_path,
+                reporter,
+                cancel,
+            })
+        },
+    )
+}

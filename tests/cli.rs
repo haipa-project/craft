@@ -1,0 +1,128 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_haipa-tune")
+}
+
+fn engine_binary() -> Option<PathBuf> {
+    if let Ok(value) = std::env::var("HAIPA_ENGINE") {
+        if !value.is_empty() {
+            let path = PathBuf::from(value);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
+    default.is_file().then_some(default)
+}
+
+#[test]
+fn help_lists_every_command() {
+    let output = Command::new(binary())
+        .arg("--help")
+        .output()
+        .expect("run haipa-tune --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for command in ["tune", "compare", "connect", "tui"] {
+        assert!(
+            stdout.contains(command),
+            "missing command {command} in help:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn invalid_usage_exits_two() {
+    let output = Command::new(binary())
+        .arg("compare")
+        .output()
+        .expect("run compare without arguments");
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("required arguments") || error.contains("Usage:"),
+        "unexpected stderr: {error}"
+    );
+}
+
+#[test]
+fn tune_rejects_invalid_anchor_count_before_starting_engine() {
+    let output = Command::new(binary())
+        .args([
+            "tune",
+            "--anchors",
+            "0",
+            "--engine",
+            "/nonexistent/haipa_engine",
+        ])
+        .output()
+        .expect("run tune with invalid anchors");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("anchors must be at least 1"),
+        "unexpected stderr: {error}"
+    );
+}
+
+#[test]
+fn missing_engine_reports_a_clear_error() {
+    let output = Command::new(binary())
+        .args([
+            "compare",
+            "defaults",
+            "defaults",
+            "1",
+            "1",
+            "--engine",
+            "/nonexistent/haipa_engine",
+        ])
+        .output()
+        .expect("run compare with missing engine");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("cannot start engine service"),
+        "unexpected stderr: {error}"
+    );
+    assert!(
+        error.contains("--engine"),
+        "missing engine resolution hint: {error}"
+    );
+}
+
+#[test]
+fn compare_runs_in_plain_mode_with_an_engine() {
+    let Some(engine) = engine_binary() else {
+        eprintln!(
+            "skipping CLI compare test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
+        );
+        return;
+    };
+    let output = Command::new(binary())
+        .args([
+            "compare", "defaults", "defaults", "2", "7", "--iters", "10", "--moves", "12",
+        ])
+        .arg("--engine")
+        .arg(&engine)
+        .output()
+        .expect("run compare");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("platform=toj seeds=[7] games=2 total=2"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("seed 7:"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("attack per piece") || stdout.contains("verdict:"),
+        "stdout: {stdout}"
+    );
+}

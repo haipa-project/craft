@@ -1,0 +1,1740 @@
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::{DefaultTerminal, Frame};
+
+use crate::compare::{self, CompareConfig};
+use crate::connect::{self, ClientConfig};
+use crate::engine::probe_engine;
+use crate::game::runner::default_threads;
+use crate::game::{MatchOptions, DEFAULT_ITERS};
+use crate::live::MatchSnapshot;
+use crate::platform::Platform;
+use crate::progress::{Reporter, Snapshot};
+use crate::theta::{resolve_theta, validate_theta};
+use crate::tuner::{self, TunerConfig};
+use crate::ui::config::{
+    parse_seeds, validate_host_port, ComparePrefs, ConnectPrefs, Page, TuiConfig, TunePrefs,
+};
+use crate::ui::operation::{render_operation, OperationState};
+use crate::ui::runner::{self, UiMessage};
+use crate::ui::theme;
+
+const TICK: Duration = Duration::from_millis(100);
+const CANCEL_JOIN_TIMEOUT: Duration = Duration::from_millis(2000);
+const LABEL_WIDTH: usize = 20;
+
+pub fn run(engine: PathBuf) -> Result<()> {
+    let mut terminal = ratatui::try_init().context("cannot initialize terminal")?;
+    let result = run_dashboard(&mut terminal, engine);
+    let restore = ratatui::try_restore();
+    match (result, restore) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error).context("cannot restore terminal"),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+fn run_dashboard(terminal: &mut DefaultTerminal, engine: PathBuf) -> Result<()> {
+    let (config, load_warning) = match TuiConfig::load() {
+        Ok(loaded) => (loaded.config, loaded.warning),
+        Err(error) => (
+            TuiConfig::default(),
+            Some(format!("cannot load preferences: {error:#}")),
+        ),
+    };
+    let mut app = Dashboard::new(config, load_warning, engine);
+    loop {
+        if app.running.is_some() {
+            app.poll_running();
+        }
+        terminal
+            .draw(|frame| render_dashboard(frame, frame.area(), &mut app))
+            .context("cannot draw dashboard")?;
+        if !event::poll(TICK).context("cannot poll terminal events")? {
+            continue;
+        }
+        let event = event::read().context("cannot read terminal event")?;
+        let Event::Key(key) = event else {
+            continue;
+        };
+        if app.running.is_some() {
+            app.poll_running();
+            match app.handle_running_key(&key) {
+                RunningControl::Continue => {}
+                RunningControl::ReturnSetup => {}
+                RunningControl::ExitDashboard => break,
+            }
+        } else {
+            match app.handle_setup_key(&key) {
+                SetupAction::None => {}
+                SetupAction::Quit => break,
+                SetupAction::Save => app.save_preferences(),
+                SetupAction::Start(page) => app.start_run(page),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn page_title(page: Page) -> &'static str {
+    match page {
+        Page::Tune => "Tune",
+        Page::Compare => "Compare",
+        Page::Connect => "Connect",
+    }
+}
+
+fn page_index(page: Page) -> usize {
+    match page {
+        Page::Tune => 0,
+        Page::Compare => 1,
+        Page::Connect => 2,
+    }
+}
+
+fn page_at(index: usize) -> Page {
+    Page::ALL[index % Page::ALL.len()]
+}
+
+fn operation_title(page: Page) -> String {
+    format!("haipa-tune {}", page.as_str())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldKind {
+    Text,
+    Integer,
+    OptionalInteger,
+    Float,
+    Toggle,
+    Platform,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FieldDef {
+    id: &'static str,
+    label: &'static str,
+    kind: FieldKind,
+}
+
+const TUNE_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        id: "threads",
+        label: "threads",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "iters",
+        label: "iters",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "anchors",
+        label: "anchors",
+        kind: FieldKind::Integer,
+    },
+    FieldDef {
+        id: "matches_per_anchor",
+        label: "matches per anchor",
+        kind: FieldKind::Integer,
+    },
+    FieldDef {
+        id: "promote_cap",
+        label: "promote cap",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "center",
+        label: "center theta",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "anchor",
+        label: "initial anchor",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "position_start",
+        label: "position start",
+        kind: FieldKind::Float,
+    },
+    FieldDef {
+        id: "state",
+        label: "state file",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "anchor_output",
+        label: "anchor output",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "platform",
+        label: "platform",
+        kind: FieldKind::Platform,
+    },
+    FieldDef {
+        id: "serve",
+        label: "serve",
+        kind: FieldKind::Toggle,
+    },
+    FieldDef {
+        id: "listen",
+        label: "listen address",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "reserve",
+        label: "reserve",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "log",
+        label: "log file",
+        kind: FieldKind::Text,
+    },
+];
+
+const COMPARE_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        id: "theta_first",
+        label: "theta 1",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "theta_second",
+        label: "theta 2",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "games",
+        label: "games",
+        kind: FieldKind::Integer,
+    },
+    FieldDef {
+        id: "seeds",
+        label: "seeds",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "iters",
+        label: "iters",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "platform",
+        label: "platform",
+        kind: FieldKind::Platform,
+    },
+    FieldDef {
+        id: "serve",
+        label: "serve",
+        kind: FieldKind::Toggle,
+    },
+    FieldDef {
+        id: "listen",
+        label: "listen address",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "reserve",
+        label: "reserve",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "log",
+        label: "log file",
+        kind: FieldKind::Text,
+    },
+];
+
+const CONNECT_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        id: "address",
+        label: "address",
+        kind: FieldKind::Text,
+    },
+    FieldDef {
+        id: "workers",
+        label: "workers",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "reserve",
+        label: "reserve",
+        kind: FieldKind::OptionalInteger,
+    },
+    FieldDef {
+        id: "retries",
+        label: "retries",
+        kind: FieldKind::Integer,
+    },
+    FieldDef {
+        id: "log",
+        label: "log file",
+        kind: FieldKind::Text,
+    },
+];
+
+fn page_fields(page: Page) -> &'static [FieldDef] {
+    match page {
+        Page::Tune => TUNE_FIELDS,
+        Page::Compare => COMPARE_FIELDS,
+        Page::Connect => CONNECT_FIELDS,
+    }
+}
+
+fn option_text<T: ToString>(value: Option<T>) -> String {
+    value.map(|inner| inner.to_string()).unwrap_or_default()
+}
+
+fn bool_text(value: bool) -> String {
+    if value { "yes" } else { "no" }.to_string()
+}
+
+fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
+    match (page, id) {
+        (Page::Tune, "threads") => option_text(config.tune.threads),
+        (Page::Tune, "iters") => option_text(config.tune.iters),
+        (Page::Tune, "anchors") => config.tune.anchors.to_string(),
+        (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor.to_string(),
+        (Page::Tune, "promote_cap") => option_text(config.tune.promote_cap),
+        (Page::Tune, "center") => config.tune.center.clone(),
+        (Page::Tune, "anchor") => config.tune.anchor.clone(),
+        (Page::Tune, "position_start") => config.tune.position_start.to_string(),
+        (Page::Tune, "state") => config.tune.state.clone(),
+        (Page::Tune, "anchor_output") => config.tune.anchor_output.clone(),
+        (Page::Tune, "platform") => config.tune.platform.as_str().to_string(),
+        (Page::Tune, "serve") => bool_text(config.tune.serve),
+        (Page::Tune, "listen") => config.tune.listen.clone(),
+        (Page::Tune, "reserve") => option_text(config.tune.reserve),
+        (Page::Tune, "log") => config.tune.log.clone(),
+        (Page::Compare, "theta_first") => config.compare.theta_first.clone(),
+        (Page::Compare, "theta_second") => config.compare.theta_second.clone(),
+        (Page::Compare, "games") => config.compare.games.to_string(),
+        (Page::Compare, "seeds") => config.compare.seeds.clone(),
+        (Page::Compare, "iters") => option_text(config.compare.iters),
+        (Page::Compare, "platform") => config.compare.platform.as_str().to_string(),
+        (Page::Compare, "serve") => bool_text(config.compare.serve),
+        (Page::Compare, "listen") => config.compare.listen.clone(),
+        (Page::Compare, "reserve") => option_text(config.compare.reserve),
+        (Page::Compare, "log") => config.compare.log.clone(),
+        (Page::Connect, "address") => config.connect.address.clone(),
+        (Page::Connect, "workers") => option_text(config.connect.workers),
+        (Page::Connect, "reserve") => option_text(config.connect.reserve),
+        (Page::Connect, "retries") => config.connect.retries.to_string(),
+        (Page::Connect, "log") => config.connect.log.clone(),
+        _ => String::new(),
+    }
+}
+
+fn parse_optional_integer<T: std::str::FromStr>(
+    text: &str,
+) -> std::result::Result<Option<T>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<T>()
+        .map(Some)
+        .map_err(|_| "must be a non-negative integer or empty".to_string())
+}
+
+fn parse_integer<T: std::str::FromStr>(text: &str) -> std::result::Result<T, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("must be a non-negative integer".to_string());
+    }
+    trimmed
+        .parse::<T>()
+        .map_err(|_| "must be a non-negative integer".to_string())
+}
+
+fn parse_float_value(text: &str) -> std::result::Result<f64, String> {
+    let trimmed = text.trim();
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| "must be a number".to_string())?;
+    if !value.is_finite() {
+        return Err("must be finite".to_string());
+    }
+    Ok(value)
+}
+
+fn assign_text(
+    config: &mut TuiConfig,
+    page: Page,
+    id: &str,
+    text: &str,
+) -> std::result::Result<(), String> {
+    match (page, id) {
+        (Page::Tune, "threads") => config.tune.threads = parse_optional_integer(text)?,
+        (Page::Tune, "iters") => config.tune.iters = parse_optional_integer(text)?,
+        (Page::Tune, "anchors") => config.tune.anchors = parse_integer(text)?,
+        (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor = parse_integer(text)?,
+        (Page::Tune, "promote_cap") => config.tune.promote_cap = parse_optional_integer(text)?,
+        (Page::Tune, "center") => config.tune.center = text.to_string(),
+        (Page::Tune, "anchor") => config.tune.anchor = text.to_string(),
+        (Page::Tune, "position_start") => config.tune.position_start = parse_float_value(text)?,
+        (Page::Tune, "state") => config.tune.state = text.to_string(),
+        (Page::Tune, "anchor_output") => config.tune.anchor_output = text.to_string(),
+        (Page::Tune, "listen") => config.tune.listen = text.to_string(),
+        (Page::Tune, "reserve") => config.tune.reserve = parse_optional_integer(text)?,
+        (Page::Tune, "log") => config.tune.log = text.to_string(),
+        (Page::Compare, "theta_first") => config.compare.theta_first = text.to_string(),
+        (Page::Compare, "theta_second") => config.compare.theta_second = text.to_string(),
+        (Page::Compare, "games") => config.compare.games = parse_integer(text)?,
+        (Page::Compare, "seeds") => config.compare.seeds = text.to_string(),
+        (Page::Compare, "iters") => config.compare.iters = parse_optional_integer(text)?,
+        (Page::Compare, "listen") => config.compare.listen = text.to_string(),
+        (Page::Compare, "reserve") => config.compare.reserve = parse_optional_integer(text)?,
+        (Page::Compare, "log") => config.compare.log = text.to_string(),
+        (Page::Connect, "address") => config.connect.address = text.to_string(),
+        (Page::Connect, "workers") => config.connect.workers = parse_optional_integer(text)?,
+        (Page::Connect, "reserve") => config.connect.reserve = parse_optional_integer(text)?,
+        (Page::Connect, "retries") => config.connect.retries = parse_integer(text)?,
+        (Page::Connect, "log") => config.connect.log = text.to_string(),
+        _ => return Err("field is not text-editable".to_string()),
+    }
+    Ok(())
+}
+
+fn toggle_field(config: &mut TuiConfig, page: Page, id: &str) -> bool {
+    match (page, id) {
+        (Page::Tune, "serve") => {
+            config.tune.serve = !config.tune.serve;
+            true
+        }
+        (Page::Compare, "serve") => {
+            config.compare.serve = !config.compare.serve;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn cycle_platform_field(config: &mut TuiConfig, page: Page, id: &str, forward: bool) -> bool {
+    let platform = match (page, id) {
+        (Page::Tune, "platform") => &mut config.tune.platform,
+        (Page::Compare, "platform") => &mut config.compare.platform,
+        _ => return false,
+    };
+    let index = Platform::ALL
+        .iter()
+        .position(|candidate| candidate == platform)
+        .unwrap_or(0);
+    let len = Platform::ALL.len();
+    let next = if forward {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    };
+    *platform = Platform::ALL[next];
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusKind {
+    Info,
+    Success,
+    Error,
+}
+
+impl StatusKind {
+    fn style(self) -> Style {
+        match self {
+            StatusKind::Info => theme::text_style(),
+            StatusKind::Success => theme::success_style(),
+            StatusKind::Error => theme::error_style(),
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            StatusKind::Info => "info",
+            StatusKind::Success => "ok",
+            StatusKind::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusMessage {
+    kind: StatusKind,
+    text: String,
+}
+
+impl StatusMessage {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            kind: StatusKind::Info,
+            text: text.into(),
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            kind: StatusKind::Error,
+            text: text.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EditState {
+    field: usize,
+    buffer: String,
+    cursor: usize,
+}
+
+impl EditState {
+    fn new(field: usize, buffer: String) -> Self {
+        let cursor = buffer.chars().count();
+        Self {
+            field,
+            buffer,
+            cursor,
+        }
+    }
+
+    fn insert(&mut self, ch: char) {
+        let mut chars: Vec<char> = self.buffer.chars().collect();
+        let index = self.cursor.min(chars.len());
+        chars.insert(index, ch);
+        self.cursor = index + 1;
+        self.buffer = chars.into_iter().collect();
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let mut chars: Vec<char> = self.buffer.chars().collect();
+        let index = (self.cursor - 1).min(chars.len().saturating_sub(1));
+        if index < chars.len() {
+            chars.remove(index);
+        }
+        self.cursor -= 1;
+        self.buffer = chars.into_iter().collect();
+    }
+
+    fn delete(&mut self) {
+        let mut chars: Vec<char> = self.buffer.chars().collect();
+        if self.cursor < chars.len() {
+            chars.remove(self.cursor);
+            self.buffer = chars.into_iter().collect();
+        }
+    }
+
+    fn move_left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    fn move_right(&mut self) {
+        let len = self.buffer.chars().count();
+        self.cursor = (self.cursor + 1).min(len);
+    }
+
+    fn home(&mut self) {
+        self.cursor = 0;
+    }
+
+    fn end(&mut self) {
+        self.cursor = self.buffer.chars().count();
+    }
+}
+
+struct Running {
+    state: OperationState,
+    receiver: Receiver<UiMessage>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<Result<()>>>,
+    finished: bool,
+}
+
+struct Dashboard {
+    config: TuiConfig,
+    load_warning: Option<String>,
+    status: Option<StatusMessage>,
+    engine: PathBuf,
+    page: Page,
+    focus: usize,
+    scroll: usize,
+    form_visible_rows: usize,
+    editing: Option<EditState>,
+    help_visible: bool,
+    running: Option<Running>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupAction {
+    None,
+    Quit,
+    Save,
+    Start(Page),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunningControl {
+    Continue,
+    ReturnSetup,
+    ExitDashboard,
+}
+
+impl Dashboard {
+    fn new(config: TuiConfig, load_warning: Option<String>, engine: PathBuf) -> Self {
+        Self {
+            config,
+            load_warning,
+            status: None,
+            engine,
+            page: Page::Tune,
+            focus: 0,
+            scroll: 0,
+            form_visible_rows: 8,
+            editing: None,
+            help_visible: false,
+            running: None,
+        }
+    }
+
+    fn set_status(&mut self, kind: StatusKind, text: impl Into<String>) {
+        self.status = Some(StatusMessage {
+            kind,
+            text: text.into(),
+        });
+    }
+
+    fn fields(&self) -> &'static [FieldDef] {
+        page_fields(self.page)
+    }
+
+    fn move_focus(&mut self, delta: isize) {
+        let len = self.fields().len();
+        if len == 0 {
+            return;
+        }
+        let current = self.focus.min(len - 1) as isize;
+        self.focus = (current + delta).rem_euclid(len as isize) as usize;
+        self.ensure_focus_visible();
+    }
+
+    fn ensure_focus_visible(&mut self) {
+        let rows = self.form_visible_rows.max(1);
+        let total = self.fields().len();
+        let max_scroll = total.saturating_sub(rows);
+        if self.focus < self.scroll {
+            self.scroll = self.focus;
+        }
+        if self.focus >= self.scroll + rows {
+            self.scroll = self.focus + 1 - rows;
+        }
+        if self.scroll > max_scroll {
+            self.scroll = max_scroll;
+        }
+    }
+
+    fn switch_page(&mut self, page: Page) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.focus = 0;
+        self.scroll = 0;
+        self.editing = None;
+        self.status = None;
+    }
+
+    fn next_page(&mut self) {
+        let next = page_at(page_index(self.page) + 1);
+        self.switch_page(next);
+    }
+
+    fn previous_page(&mut self) {
+        let previous = page_at((page_index(self.page) + Page::ALL.len() - 1) % Page::ALL.len());
+        self.switch_page(previous);
+    }
+
+    fn start_edit(&mut self) {
+        let Some(field) = self.fields().get(self.focus).copied() else {
+            return;
+        };
+        let buffer = field_value(&self.config, self.page, field.id);
+        self.editing = Some(EditState::new(self.focus, buffer));
+        self.status = None;
+    }
+
+    fn commit_edit(&mut self) -> bool {
+        let Some(editing) = self.editing.as_ref() else {
+            return true;
+        };
+        let field_index = editing.field;
+        let buffer = editing.buffer.clone();
+        let Some(field) = self.fields().get(field_index).copied() else {
+            self.editing = None;
+            return true;
+        };
+        match assign_text(&mut self.config, self.page, field.id, &buffer) {
+            Ok(()) => {
+                self.editing = None;
+                self.status = None;
+                true
+            }
+            Err(message) => {
+                self.set_status(StatusKind::Error, format!("{}: {message}", field.label));
+                false
+            }
+        }
+    }
+
+    fn activate_focus(&mut self) {
+        let Some(field) = self.fields().get(self.focus).copied() else {
+            return;
+        };
+        match field.kind {
+            FieldKind::Toggle => {
+                if toggle_field(&mut self.config, self.page, field.id) {
+                    self.status = None;
+                }
+            }
+            FieldKind::Platform => {
+                if cycle_platform_field(&mut self.config, self.page, field.id, true) {
+                    self.status = None;
+                }
+            }
+            FieldKind::Text
+            | FieldKind::Integer
+            | FieldKind::OptionalInteger
+            | FieldKind::Float => {
+                self.start_edit();
+            }
+        }
+    }
+
+    fn activate_space(&mut self) {
+        let Some(field) = self.fields().get(self.focus).copied() else {
+            return;
+        };
+        match field.kind {
+            FieldKind::Toggle => {
+                if toggle_field(&mut self.config, self.page, field.id) {
+                    self.status = None;
+                }
+            }
+            FieldKind::Platform => {
+                if cycle_platform_field(&mut self.config, self.page, field.id, true) {
+                    self.status = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_platform_focus(&mut self, forward: bool) {
+        let Some(field) = self.fields().get(self.focus).copied() else {
+            return;
+        };
+        if field.kind == FieldKind::Platform
+            && cycle_platform_field(&mut self.config, self.page, field.id, forward)
+        {
+            self.status = None;
+        }
+    }
+
+    fn request_run(&mut self) -> SetupAction {
+        match validate_page(&self.config, self.page) {
+            Ok(()) => SetupAction::Start(self.page),
+            Err(errors) => {
+                self.set_status(
+                    StatusKind::Error,
+                    format!("cannot start: {}", errors.join("; ")),
+                );
+                SetupAction::None
+            }
+        }
+    }
+
+    fn save_preferences(&mut self) {
+        match self.config.save() {
+            Ok(()) => {
+                self.load_warning = None;
+                self.set_status(StatusKind::Success, "preferences saved");
+            }
+            Err(error) => self.set_status(
+                StatusKind::Error,
+                format!("cannot save preferences: {error:#}"),
+            ),
+        }
+    }
+
+    fn handle_setup_key(&mut self, key: &KeyEvent) -> SetupAction {
+        if !is_key_press(key) {
+            return SetupAction::None;
+        }
+        if is_ctrl_c(key) {
+            return SetupAction::Quit;
+        }
+        if self.editing.is_some() {
+            return self.handle_edit_key(key);
+        }
+        if is_ctrl_s(key) {
+            return SetupAction::Save;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
+            return SetupAction::None;
+        }
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => SetupAction::Quit,
+            KeyCode::Tab => {
+                self.next_page();
+                SetupAction::None
+            }
+            KeyCode::BackTab => {
+                self.previous_page();
+                SetupAction::None
+            }
+            KeyCode::Char('1') => {
+                self.switch_page(Page::Tune);
+                SetupAction::None
+            }
+            KeyCode::Char('2') => {
+                self.switch_page(Page::Compare);
+                SetupAction::None
+            }
+            KeyCode::Char('3') => {
+                self.switch_page(Page::Connect);
+                SetupAction::None
+            }
+            KeyCode::Char('?') => {
+                self.help_visible = !self.help_visible;
+                SetupAction::None
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') | KeyCode::F(5) => self.request_run(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.move_focus(-1);
+                SetupAction::None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.move_focus(1);
+                SetupAction::None
+            }
+            KeyCode::Left => {
+                self.cycle_platform_focus(false);
+                SetupAction::None
+            }
+            KeyCode::Right => {
+                self.cycle_platform_focus(true);
+                SetupAction::None
+            }
+            KeyCode::Enter => {
+                self.activate_focus();
+                SetupAction::None
+            }
+            KeyCode::Char(' ') => {
+                self.activate_space();
+                SetupAction::None
+            }
+            _ => SetupAction::None,
+        }
+    }
+
+    fn handle_edit_key(&mut self, key: &KeyEvent) -> SetupAction {
+        if is_ctrl_s(key) {
+            if self.commit_edit() {
+                return SetupAction::Save;
+            }
+            return SetupAction::None;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
+            return SetupAction::None;
+        }
+        match key.code {
+            KeyCode::Esc => self.editing = None,
+            KeyCode::Enter => {
+                self.commit_edit();
+            }
+            KeyCode::Backspace => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.backspace();
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.delete();
+                }
+            }
+            KeyCode::Left => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.move_left();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.move_right();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.home();
+                }
+            }
+            KeyCode::End => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.end();
+                }
+            }
+            KeyCode::Char(character) => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.insert(character);
+                }
+            }
+            _ => {}
+        }
+        SetupAction::None
+    }
+
+    fn start_run(&mut self, page: Page) {
+        if let Err(errors) = validate_page(&self.config, page) {
+            self.set_status(
+                StatusKind::Error,
+                format!("cannot start: {}", errors.join("; ")),
+            );
+            return;
+        }
+        if let Err(error) = self.config.save() {
+            self.set_status(
+                StatusKind::Error,
+                format!("cannot save preferences: {error:#}"),
+            );
+            return;
+        }
+        self.load_warning = None;
+        let (reporter, receiver) = runner::channel_reporter();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let config = self.config.clone();
+        let engine = self.engine.clone();
+        let handle = thread::Builder::new()
+            .name("dashboard-operation".to_string())
+            .spawn(move || run_worker(page, config, engine, reporter, worker_cancel));
+        match handle {
+            Ok(handle) => {
+                self.status = None;
+                self.running = Some(Running {
+                    state: OperationState::new(operation_title(page)),
+                    receiver,
+                    cancel,
+                    handle: Some(handle),
+                    finished: false,
+                });
+            }
+            Err(error) => self.set_status(
+                StatusKind::Error,
+                format!("cannot start operation: {error}"),
+            ),
+        }
+    }
+
+    fn poll_running(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        runner::drain_messages(&running.receiver, &mut running.state);
+        if running.finished {
+            return;
+        }
+        if !running
+            .handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_finished())
+        {
+            return;
+        }
+        let handle = running.handle.take().expect("worker handle is present");
+        runner::drain_messages(&running.receiver, &mut running.state);
+        let result = match handle.join() {
+            Ok(result) => result,
+            Err(_) => Err(anyhow!("operation thread panicked")),
+        };
+        runner::drain_messages(&running.receiver, &mut running.state);
+        runner::finalize(&mut running.state, &result);
+        running.finished = true;
+    }
+
+    fn finish_to_setup(&mut self) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        let snapshot = running.state.snapshot();
+        self.status = Some(if snapshot.state == "error" {
+            let message = if snapshot.message.is_empty() {
+                "run failed".to_string()
+            } else {
+                format!("run failed: {}", snapshot.message)
+            };
+            StatusMessage::error(message)
+        } else {
+            StatusMessage::info("run finished")
+        });
+    }
+
+    fn handle_running_key(&mut self, key: &KeyEvent) -> RunningControl {
+        if !is_key_press(key) {
+            return RunningControl::Continue;
+        }
+        if is_ctrl_c(key) {
+            if let Some(running) = self.running.as_mut() {
+                running.cancel.store(true, Ordering::SeqCst);
+                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
+            }
+            self.running = None;
+            return RunningControl::ExitDashboard;
+        }
+        let finished = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.finished);
+        if finished {
+            if matches!(
+                key.code,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q')
+            ) {
+                self.finish_to_setup();
+                return RunningControl::ReturnSetup;
+            }
+            return RunningControl::Continue;
+        }
+        if matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q')
+        ) {
+            if let Some(running) = self.running.as_mut() {
+                running.cancel.store(true, Ordering::SeqCst);
+                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
+            }
+            self.running = None;
+            self.set_status(StatusKind::Info, "run stopped");
+            return RunningControl::ReturnSetup;
+        }
+        RunningControl::Continue
+    }
+}
+
+fn validate_page(config: &TuiConfig, page: Page) -> std::result::Result<(), Vec<String>> {
+    match page {
+        Page::Tune => config.tune.validate(),
+        Page::Compare => config.compare.validate(),
+        Page::Connect => config.connect.validate(),
+    }
+}
+
+fn is_key_press(key: &KeyEvent) -> bool {
+    matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+}
+
+fn is_ctrl_c(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn is_ctrl_s(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn wait_for_worker(handle: &mut Option<JoinHandle<Result<()>>>, timeout: Duration) {
+    let Some(worker) = handle.take() else {
+        return;
+    };
+    let deadline = Instant::now() + timeout;
+    while !worker.is_finished() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = worker.join();
+}
+
+struct FileReporter {
+    inner: Arc<dyn Reporter>,
+    file: Mutex<File>,
+}
+
+impl Reporter for FileReporter {
+    fn update(&self, snapshot: Snapshot) {
+        self.inner.update(snapshot);
+    }
+
+    fn log(&self, line: &str) {
+        if let Ok(mut file) = self.file.lock() {
+            let _ = writeln!(file, "{line}");
+        }
+        self.inner.log(line);
+    }
+
+    fn board(&self, snapshot: MatchSnapshot) {
+        self.inner.board(snapshot);
+    }
+}
+
+fn reporter_with_log_file(path: &str, reporter: Arc<dyn Reporter>) -> Result<Arc<dyn Reporter>> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(reporter);
+    }
+    let file = File::create(path).with_context(|| format!("cannot open log file {path}"))?;
+    Ok(Arc::new(FileReporter {
+        inner: reporter,
+        file: Mutex::new(file),
+    }))
+}
+
+fn run_worker(
+    page: Page,
+    config: TuiConfig,
+    engine: PathBuf,
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    match page {
+        Page::Tune => run_tune_worker(config.tune, engine, reporter, cancel),
+        Page::Compare => run_compare_worker(config.compare, engine, reporter, cancel),
+        Page::Connect => run_connect_worker(config.connect, engine, reporter, cancel),
+    }
+}
+
+fn run_tune_worker(
+    prefs: TunePrefs,
+    engine: PathBuf,
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let handshake = probe_engine(&engine)?;
+    let info = handshake
+        .platform(prefs.platform)
+        .map_err(anyhow::Error::msg)?;
+    let config = build_tuner_config(&prefs, engine, &info.default_theta, reporter, cancel)?;
+    let outcome = tuner::run(config)?;
+    if outcome.stopped_by_cancel {
+        return Ok(());
+    }
+    Ok(())
+}
+
+fn run_compare_worker(
+    prefs: ComparePrefs,
+    engine: PathBuf,
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let handshake = probe_engine(&engine)?;
+    let info = handshake
+        .platform(prefs.platform)
+        .map_err(anyhow::Error::msg)?;
+    let config = build_compare_config(&prefs, engine, &info.default_theta, reporter, cancel)?;
+    compare::run(config)?;
+    Ok(())
+}
+
+fn run_connect_worker(
+    prefs: ConnectPrefs,
+    engine: PathBuf,
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let config = build_client_config(&prefs, engine, reporter, cancel)?;
+    connect::run_client(config)
+}
+
+fn build_match_options(iters: Option<u64>) -> Result<MatchOptions> {
+    let options = MatchOptions {
+        iters: iters.unwrap_or(DEFAULT_ITERS),
+        ..MatchOptions::default()
+    };
+    options.validate().map_err(anyhow::Error::msg)?;
+    Ok(options)
+}
+
+fn optional_theta_spec(spec: &str, defaults: &[f64]) -> Result<Option<Vec<f64>>> {
+    let spec = spec.trim();
+    if spec == "defaults" {
+        return Ok(None);
+    }
+    let values =
+        resolve_theta(spec, defaults).with_context(|| format!("cannot resolve theta {spec}"))?;
+    validate_theta(&values, defaults.len())?;
+    Ok(Some(values))
+}
+
+fn required_theta_spec(spec: &str, defaults: &[f64]) -> Result<Vec<f64>> {
+    let spec = spec.trim();
+    let values =
+        resolve_theta(spec, defaults).with_context(|| format!("cannot resolve theta {spec}"))?;
+    validate_theta(&values, defaults.len())?;
+    Ok(values)
+}
+
+fn seed_list(spec: &str) -> Result<Option<Vec<u64>>> {
+    let seeds = parse_seeds(spec).map_err(anyhow::Error::msg)?;
+    if seeds.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(seeds))
+    }
+}
+
+fn resolve_listen(
+    serve: bool,
+    listen: &str,
+    reserve: Option<usize>,
+) -> Result<(Option<String>, Option<usize>)> {
+    if !serve {
+        if reserve.is_some() {
+            bail!("reserve requires listen (serve enabled)");
+        }
+        return Ok((None, None));
+    }
+    let listen = listen.trim();
+    validate_host_port(listen).map_err(anyhow::Error::msg)?;
+    if let Some(value) = reserve {
+        if value == 0 || value > crate::connect::MAX_RESERVE {
+            bail!(
+                "reserve must be between 1 and {}",
+                crate::connect::MAX_RESERVE
+            );
+        }
+    }
+    Ok((Some(listen.to_string()), reserve))
+}
+
+fn build_tuner_config(
+    prefs: &TunePrefs,
+    engine: PathBuf,
+    default_theta: &[f64],
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<TunerConfig> {
+    prefs
+        .validate()
+        .map_err(|errors| anyhow!("invalid tune preferences: {}", errors.join("; ")))?;
+    let center = optional_theta_spec(&prefs.center, default_theta)?;
+    let anchor = optional_theta_spec(&prefs.anchor, default_theta)?;
+    let match_options = build_match_options(prefs.iters)?;
+    let (listen, reserve) = resolve_listen(prefs.serve, &prefs.listen, prefs.reserve)?;
+    let anchor_output = if prefs.anchor_output.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(prefs.anchor_output.trim()))
+    };
+    Ok(TunerConfig {
+        platform: prefs.platform,
+        engine_binary: engine,
+        threads: prefs.threads.unwrap_or(0),
+        state_path: PathBuf::from(prefs.state.trim()),
+        anchor_output,
+        match_options,
+        matches_per_anchor: prefs.matches_per_anchor,
+        anchors: prefs.anchors,
+        promote_cap: prefs.promote_cap.unwrap_or(0),
+        position_start: prefs.position_start,
+        seed: 1,
+        center,
+        anchor,
+        generations: None,
+        listen,
+        reserve,
+        reporter,
+        cancel,
+    })
+}
+
+fn build_compare_config(
+    prefs: &ComparePrefs,
+    engine: PathBuf,
+    default_theta: &[f64],
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<CompareConfig> {
+    prefs
+        .validate()
+        .map_err(|errors| anyhow!("invalid compare preferences: {}", errors.join("; ")))?;
+    let first_theta = required_theta_spec(&prefs.theta_first, default_theta)
+        .context("cannot resolve first theta")?;
+    let second_theta = required_theta_spec(&prefs.theta_second, default_theta)
+        .context("cannot resolve second theta")?;
+    let match_options = build_match_options(prefs.iters)?;
+    let seeds = seed_list(&prefs.seeds)?;
+    let games = usize::try_from(prefs.games).context("games does not fit this platform")?;
+    let (listen, reserve) = resolve_listen(prefs.serve, &prefs.listen, prefs.reserve)?;
+    Ok(CompareConfig {
+        platform: prefs.platform,
+        engine_binary: engine,
+        first_theta,
+        second_theta,
+        games,
+        seeds,
+        match_options,
+        threads: 0,
+        listen,
+        reserve,
+        reporter,
+        cancel,
+    })
+}
+
+fn build_client_config(
+    prefs: &ConnectPrefs,
+    engine: PathBuf,
+    reporter: Arc<dyn Reporter>,
+    cancel: Arc<AtomicBool>,
+) -> Result<ClientConfig> {
+    prefs
+        .validate()
+        .map_err(|errors| anyhow!("invalid connect preferences: {}", errors.join("; ")))?;
+    let address = prefs.address.trim().to_string();
+    validate_host_port(&address).map_err(anyhow::Error::msg)?;
+    let workers = prefs.workers.unwrap_or_else(default_threads);
+    if workers == 0 || workers > crate::connect::MAX_WORKERS {
+        bail!(
+            "workers must be between 1 and {}",
+            crate::connect::MAX_WORKERS
+        );
+    }
+    let reserve = prefs.reserve.unwrap_or(0);
+    if reserve > crate::connect::MAX_RESERVE {
+        bail!(
+            "reserve must be between 1 and {}",
+            crate::connect::MAX_RESERVE
+        );
+    }
+    Ok(ClientConfig {
+        address,
+        workers,
+        reserve,
+        max_retries: prefs.retries as usize,
+        engine_binary: engine,
+        reporter,
+        cancel,
+    })
+}
+
+fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
+    if app.running.is_some() {
+        if let Some(running) = app.running.as_ref() {
+            render_operation(frame, area, &running.state);
+        }
+    } else {
+        render_setup(frame, area, app);
+    }
+}
+
+struct FooterLines {
+    status: Vec<Line<'static>>,
+    hint: Vec<Line<'static>>,
+}
+
+fn render_setup(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
+    let area = area.intersection(frame.area());
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let footer = build_footer_lines(app, area.width);
+    let header_height = area.height.min(2);
+    let min_form = if area.height >= 16 {
+        6
+    } else if area.height >= 8 {
+        4
+    } else {
+        1
+    };
+    let max_footer = area.height.saturating_sub(header_height + min_form) as usize;
+    let footer_lines = fit_footer(footer, max_footer);
+    let footer_height = footer_lines.len() as u16;
+    let form_height = area.height.saturating_sub(header_height + footer_height);
+    render_header(
+        frame,
+        Rect::new(area.x, area.y, area.width, header_height),
+        app,
+    );
+    if form_height > 0 {
+        render_form(
+            frame,
+            Rect::new(area.x, area.y + header_height, area.width, form_height),
+            app,
+        );
+    }
+    if footer_height > 0 {
+        let footer_rect = Rect::new(
+            area.x,
+            area.y + area.height - footer_height,
+            area.width,
+            footer_height,
+        );
+        frame.render_widget(Paragraph::new(footer_lines), footer_rect);
+    }
+}
+
+fn fit_footer(footer: FooterLines, max: usize) -> Vec<Line<'static>> {
+    if max == 0 {
+        return Vec::new();
+    }
+    let status = footer.status;
+    let hint = footer.hint;
+    if status.len() + hint.len() <= max {
+        let mut lines = status;
+        lines.extend(hint);
+        return lines;
+    }
+    if hint.len() >= max {
+        let mut lines = hint;
+        lines.truncate(max);
+        return lines;
+    }
+    let keep = max - hint.len();
+    let start = status.len().saturating_sub(keep);
+    let mut lines: Vec<Line<'static>> = status[start..].to_vec();
+    lines.extend(hint);
+    lines
+}
+
+fn styled_wrapped(text: &str, style: Style, width: u16) -> Vec<Line<'static>> {
+    let width = width.max(1) as usize;
+    wrap_text(text, width)
+        .into_iter()
+        .map(|chunk| Line::from(Span::styled(chunk, style)))
+        .collect()
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for logical in text.split('\n') {
+        let mut current = String::new();
+        let mut count = 0usize;
+        for ch in logical.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if count == width {
+                lines.push(std::mem::take(&mut current));
+                count = 0;
+            }
+            current.push(ch);
+            count += 1;
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+fn build_footer_lines(app: &Dashboard, width: u16) -> FooterLines {
+    let mut status = Vec::new();
+    if let Some(warning) = &app.load_warning {
+        status.extend(styled_wrapped(
+            &format!("warning: {warning}"),
+            theme::warning_style(),
+            width,
+        ));
+    }
+    if let Some(message) = &app.status {
+        status.extend(styled_wrapped(
+            &format!("{}: {}", message.kind.prefix(), message.text),
+            message.kind.style(),
+            width,
+        ));
+    }
+    let hint = if app.editing.is_some() {
+        styled_wrapped(
+            "Enter commit  Esc cancel  Backspace delete  Left/Right cursor  Home/End  Ctrl+S save",
+            theme::muted_style(),
+            width,
+        )
+    } else if app.help_visible {
+        build_help_lines(width)
+    } else {
+        styled_wrapped(
+            "Up/Down move  Enter edit  Left/Right cycle  Tab/1-3 page  r run  Ctrl+S save  ? help  q quit",
+            theme::muted_style(),
+            width,
+        )
+    };
+    FooterLines { status, hint }
+}
+
+fn build_help_lines(width: u16) -> Vec<Line<'static>> {
+    let mut lines = styled_wrapped("Keys", theme::accent_style(), width);
+    let entries = [
+        ("Up/Down or j/k", "move field focus"),
+        ("Enter / Space", "edit text, toggle boolean, cycle platform"),
+        ("Left/Right", "cycle platform or move text cursor"),
+        ("Tab / Shift-Tab", "switch page"),
+        ("1 / 2 / 3", "switch to Tune / Compare / Connect"),
+        ("r or F5", "validate, save and run current page"),
+        ("Ctrl+S", "validate and save preferences"),
+        ("Enter / Esc", "commit or cancel text editing"),
+        ("Backspace / Delete", "edit text"),
+        ("q / Esc / Ctrl+C", "quit"),
+        ("?", "close help"),
+    ];
+    for (key, description) in entries {
+        let text = format!("  {key:<18} {description}");
+        lines.extend(styled_wrapped(&text, theme::muted_style(), width));
+    }
+    lines
+}
+
+fn render_header(frame: &mut Frame, area: Rect, app: &Dashboard) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let mut spans = vec![Span::styled("haipa-tune", theme::title_style())];
+    for (index, page) in Page::ALL.iter().enumerate() {
+        spans.push(Span::raw("  ".to_string()));
+        let label = format!("{} {}", index + 1, page_title(*page));
+        if *page == app.page {
+            spans.push(Span::styled(format!("[{label}]"), theme::accent_style()));
+        } else {
+            spans.push(Span::styled(format!(" {label} "), theme::muted_style()));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height >= 2 {
+        let engine = Line::from(Span::styled(
+            format!("engine: {}", app.engine.display()),
+            theme::muted_style(),
+        ));
+        frame.render_widget(
+            Paragraph::new(engine),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+    }
+}
+
+fn label_column_width(inner_width: u16) -> usize {
+    let width = inner_width as usize;
+    if width >= 52 {
+        LABEL_WIDTH
+    } else {
+        width.saturating_sub(18).clamp(4, LABEL_WIDTH)
+    }
+}
+
+fn clip_text(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        text.to_string()
+    } else {
+        text.chars().take(width).collect()
+    }
+}
+
+fn render_form(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
+    if area.width < 2 || area.height < 2 {
+        return;
+    }
+    let fields = page_fields(app.page);
+    let total = fields.len();
+    let rows = area.height.saturating_sub(2) as usize;
+    app.form_visible_rows = rows.max(1);
+    if total > 0 && app.focus >= total {
+        app.focus = total - 1;
+    }
+    if rows > 0 {
+        let max_scroll = total.saturating_sub(rows);
+        if app.scroll > max_scroll {
+            app.scroll = max_scroll;
+        }
+        if app.focus < app.scroll {
+            app.scroll = app.focus;
+        }
+        if app.focus >= app.scroll + rows {
+            app.scroll = app.focus + 1 - rows;
+        }
+    }
+    let title = format!("{} settings", page_title(app.page));
+    let mut block = Block::bordered()
+        .border_style(theme::border_style())
+        .title(Line::from(Span::styled(title, theme::title_style())));
+    if rows > 0 && total > rows {
+        let start = app.scroll + 1;
+        let end = (app.scroll + rows).min(total);
+        let note = format!("fields {start}-{end} of {total}");
+        block = block
+            .title_bottom(Line::from(Span::styled(note, theme::muted_style())).right_aligned());
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if rows == 0 || inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let label_width = label_column_width(inner.width);
+    let buf = frame.buffer_mut();
+    for visible_index in 0..rows {
+        let field_index = app.scroll + visible_index;
+        if field_index >= total {
+            break;
+        }
+        let field = fields[field_index];
+        let row_y = inner.y + visible_index as u16;
+        let focused = field_index == app.focus;
+        if focused {
+            let row_style = Style::new().bg(theme::PANEL);
+            for x in inner.x..inner.x + inner.width {
+                if let Some(cell) = buf.cell_mut((x, row_y)) {
+                    cell.set_style(row_style);
+                }
+            }
+        }
+        put(
+            buf,
+            inner,
+            inner.x,
+            row_y,
+            if focused { "▶" } else { " " },
+            if focused {
+                theme::accent_style()
+            } else {
+                theme::muted_style()
+            },
+        );
+        let label_x = inner.x + 2;
+        let label_style = if focused {
+            theme::accent_style()
+        } else {
+            theme::text_style()
+        };
+        put(
+            buf,
+            inner,
+            label_x,
+            row_y,
+            &clip_text(field.label, label_width),
+            label_style,
+        );
+        let value_x = label_x + label_width as u16 + 2;
+        if value_x >= inner.x + inner.width {
+            continue;
+        }
+        let value_width = (inner.x + inner.width - value_x) as usize;
+        let editing = focused
+            && app
+                .editing
+                .as_ref()
+                .is_some_and(|editing| editing.field == field_index);
+        if editing {
+            if let Some(edit) = app.editing.as_ref() {
+                render_edit_value(buf, inner, value_x, row_y, edit, value_width);
+            }
+        } else {
+            let raw = field_value(&app.config, app.page, field.id);
+            let (display, style) = display_field(field, &raw, focused);
+            put(buf, inner, value_x, row_y, &display, style);
+        }
+    }
+}
+
+fn display_field(field: FieldDef, raw: &str, focused: bool) -> (String, Style) {
+    match field.kind {
+        FieldKind::Toggle => {
+            if raw == "yes" {
+                (raw.to_string(), theme::success_style())
+            } else {
+                (raw.to_string(), theme::muted_style())
+            }
+        }
+        FieldKind::Platform => (
+            raw.to_string(),
+            if focused {
+                theme::accent_style()
+            } else {
+                theme::text_style()
+            },
+        ),
+        FieldKind::OptionalInteger => {
+            if raw.is_empty() {
+                ("(default)".to_string(), theme::muted_style())
+            } else {
+                (raw.to_string(), theme::text_style())
+            }
+        }
+        FieldKind::Text => {
+            if raw.is_empty() {
+                ("(none)".to_string(), theme::muted_style())
+            } else {
+                (raw.to_string(), theme::text_style())
+            }
+        }
+        FieldKind::Integer | FieldKind::Float => (raw.to_string(), theme::text_style()),
+    }
+}
+
+fn render_edit_value(buf: &mut Buffer, area: Rect, x: u16, y: u16, edit: &EditState, width: usize) {
+    if width == 0 {
+        return;
+    }
+    let chars: Vec<char> = edit.buffer.chars().collect();
+    let text_width = width.saturating_sub(1);
+    let start = edit.cursor.saturating_sub(text_width);
+    let end = (start + text_width).min(chars.len());
+    let visible: String = chars[start..end].iter().collect();
+    if !visible.is_empty() {
+        put(buf, area, x, y, &visible, theme::text_style());
+    }
+    let cursor_x = x + edit.cursor.saturating_sub(start) as u16;
+    if cursor_x < area.x + area.width && y >= area.y && y < area.y + area.height {
+        if let Some(cell) = buf.cell_mut((cursor_x, y)) {
+            let style = Style::new()
+                .bg(theme::ACCENT)
+                .fg(theme::BACKGROUND)
+                .add_modifier(Modifier::BOLD);
+            if edit.cursor < chars.len() {
+                cell.set_symbol(&chars[edit.cursor].to_string())
+                    .set_style(style);
+            } else {
+                cell.set_symbol(" ").set_style(style);
+            }
+        }
+    }
+}
+
+fn in_rect(area: Rect, x: u16, y: u16) -> bool {
+    x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height
+}
+
+fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
+    if !in_rect(area, x, y) {
+        return;
+    }
+    let max_width = (area.x + area.width - x) as usize;
+    buf.set_stringn(x, y, text, max_width, style);
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod config_tests;

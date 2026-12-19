@@ -1,0 +1,27 @@
+use crate::platform::Platform;
+use crate::rules::{Board, Piece};
+
+#[derive(Clone, Debug)]
+pub struct PlayerSnapshot {
+    pub board: Board,
+    pub hold: Option<Piece>,
+    pub next: Vec<Piece>,
+    pub current: Piece,
+    pub combo: i32,
+    pub b2b: i32,
+    pub under_attack: i32,
+    pub attack: u64,
+    pub raw_attack: u64,
+    pub clear: u64,
+    pub moves: u64,
+    pub dead: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchSnapshot {
+    pub platform: Platform,
+    pub label: String,
+    pub turn: u64,
+    pub first: PlayerSnapshot,
+    pub second: PlayerSnapshot,
+}
