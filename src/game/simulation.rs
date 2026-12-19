@@ -143,7 +143,11 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             .board
             .place_cells(movement.piece, &movement.cells)
             .map_err(|reason| {
-                MatchError::Invalid(format!("engine returned an invalid placement: {reason}"))
+                MatchError::Invalid(format!(
+                    "engine returned an invalid {} placement {:?}: {reason}",
+                    movement.piece.name(),
+                    movement.cells
+                ))
             })?;
         self.stream.consume(movement.hold);
         let perfect_clear = self.board.is_empty();

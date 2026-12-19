@@ -150,3 +150,105 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
         );
     }
 }
+
+#[test]
+fn zero_theta_top_edge_placements_match_cpp() {
+    let Some(binary) = engine_binary() else {
+        return;
+    };
+    let handshake = probe_engine(&binary).expect("engine probe");
+    let cases = [
+        (
+            Platform::Toj,
+            50,
+            30,
+            4,
+            1,
+            1,
+            PlayerResult {
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
+                moves: 37,
+                dead: true,
+            },
+            PlayerResult {
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
+                moves: 37,
+                dead: true,
+            },
+        ),
+        (
+            Platform::Botris,
+            300,
+            100,
+            6,
+            2,
+            2,
+            PlayerResult {
+                attack: 2,
+                raw_attack: 2,
+                clear: 7,
+                moves: 58,
+                dead: true,
+            },
+            PlayerResult {
+                attack: 2,
+                raw_attack: 2,
+                clear: 7,
+                moves: 58,
+                dead: true,
+            },
+        ),
+        (
+            Platform::Io,
+            150,
+            50,
+            6,
+            2,
+            2,
+            PlayerResult {
+                attack: 3,
+                raw_attack: 3,
+                clear: 10,
+                moves: 73,
+                dead: true,
+            },
+            PlayerResult {
+                attack: 3,
+                raw_attack: 3,
+                clear: 10,
+                moves: 73,
+                dead: true,
+            },
+        ),
+    ];
+    for (platform, moves, iters, maxdepth, seed_first, seed_second, first, second) in cases {
+        let dim = handshake.platform(platform).unwrap().theta_dim;
+        let theta = vec![0.0; dim];
+        let job = MatchJob {
+            platform,
+            theta_first: theta.clone(),
+            theta_second: theta,
+            seed_first,
+            seed_second,
+            options: MatchOptions {
+                moves,
+                iters,
+                maxdepth,
+                ..MatchOptions::default()
+            },
+            label: String::new(),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let results = run_batch(&binary, std::slice::from_ref(&job), 1, cancel, None, None)
+            .expect("zero theta batch");
+        assert_eq!(
+            results[0],
+            MatchResult { first, second },
+            "{platform} zero-theta top-edge placement must match the validated C++ MatchSim result"
+        );
+    }
+}

@@ -76,15 +76,21 @@ impl Board {
         }
         for cell in cells {
             let (x, y) = (cell[0], cell[1]);
-            if x < 0 || x >= BOARD_WIDTH as i32 || y < 0 || y >= BOARD_HEIGHT as i32 {
+            if x < 0 || x >= BOARD_WIDTH as i32 || y < 0 {
                 return Err(format!("placement cell ({x}, {y}) is outside the board"));
+            }
+            if y >= BOARD_HEIGHT as i32 {
+                continue;
             }
             if self.cells[y as usize][x as usize] != CELL_EMPTY {
                 return Err(format!("placement cell ({x}, {y}) is occupied"));
             }
         }
         for cell in cells {
-            self.cells[cell[1] as usize][cell[0] as usize] = piece.code();
+            let (x, y) = (cell[0] as usize, cell[1] as usize);
+            if y < BOARD_HEIGHT {
+                self.cells[y][x] = piece.code();
+            }
         }
         Ok(self.clear_full_lines())
     }
@@ -175,6 +181,18 @@ mod tests {
         assert!(board
             .place_cells(Piece::O, &[[9, 0], [10, 0], [9, 1], [10, 1]])
             .is_err());
+    }
+
+    #[test]
+    fn placement_cells_above_the_board_are_masked_like_cpp_board_put() {
+        let mut board = Board::new();
+        let cleared = board
+            .place_cells(Piece::L, &[[6, 22], [6, 23], [5, 24], [6, 24]])
+            .unwrap();
+        assert_eq!(cleared, 0);
+        assert_eq!(board.cell(6, 22), Piece::L.code());
+        assert_eq!(board.cell(6, 23), Piece::L.code());
+        assert_eq!(board.highest_y(), Some(23));
     }
 
     #[test]
