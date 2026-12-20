@@ -86,7 +86,7 @@ Dashboard: `1/2/3` or Tab/Shift+Tab switch pages while browsing (1 Tune, 2 Conne
 
 ## Tests
 
-`cargo test` runs 246 library tests plus engine-gated integration tests. Engine-gated tests find the engine via `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when absent they print a skip reason and pass (CI works standalone). Coverage highlights:
+`cargo test` runs 247 library tests plus engine-gated integration tests. Engine-gated tests find the engine via `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when absent they print a skip reason and pass (CI works standalone). Coverage highlights:
 
 - `rules::` pins mt19937_64 vs C++ vectors, bag shuffles, attack/combo/b2b/PC tables, garbage queues/delays/rise order, TOJ packet cancellation, botris multiplier/quirks, IO season-2 surge and zero-amount garbage.
 - `protocol::` and `engine::`/tests pin JSON field names, handshake/version checks, move/cell placement, session persistence, and golden match parity results (toj/botris/io 8 moves, 20 iters, maxdepth 4, seeds 3/7).

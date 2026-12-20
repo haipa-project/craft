@@ -540,6 +540,40 @@ mod tests {
     }
 
     #[test]
+    fn mini_pieces_render_top_down_spawn_orientations() {
+        let cases = [
+            (Piece::T, 3, &[(1, 0), (0, 1), (1, 1), (2, 1)]),
+            (Piece::Z, 3, &[(0, 0), (1, 0), (1, 1), (2, 1)]),
+            (Piece::S, 3, &[(1, 0), (2, 0), (0, 1), (1, 1)]),
+            (Piece::J, 3, &[(0, 0), (0, 1), (1, 1), (2, 1)]),
+            (Piece::L, 3, &[(2, 0), (0, 1), (1, 1), (2, 1)]),
+            (Piece::O, 2, &[(0, 0), (1, 0), (0, 1), (1, 1)]),
+            (Piece::I, 4, &[(0, 0), (1, 0), (2, 0), (3, 0)]),
+        ];
+        let area = Rect::new(0, 0, 11, 3);
+        for (piece, width, cells) in cases {
+            let buffer = render_buffer(area.width, area.height, |frame| {
+                render_mini_piece(frame.buffer_mut(), area, 0, piece);
+            });
+            let base_x = (area.width - width * MINI_CELL_WIDTH) / 2;
+            for y in 0..area.height {
+                for x in 0..area.width {
+                    let expected = cells.iter().any(|&(cx, cy)| {
+                        y == cy as u16
+                            && x >= base_x + cx as u16 * MINI_CELL_WIDTH
+                            && x < base_x + (cx as u16 + 1) * MINI_CELL_WIDTH
+                    });
+                    assert_eq!(
+                        buffer[(x, y)].symbol() == "█",
+                        expected,
+                        "piece {piece:?} at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_piece_uses_its_piece_color() {
         let grid_x = 1 + 10;
         let grid_y = 1;
