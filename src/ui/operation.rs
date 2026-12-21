@@ -17,6 +17,7 @@ use crate::ui::theme;
 
 pub const DEFAULT_LOG_CAPACITY: usize = 500;
 const MIN_CONTENT_BESIDE_BOARD: u16 = 36;
+const MIN_BOARD_WIDTH: u16 = 22;
 
 #[derive(Clone, Debug)]
 pub struct LogRing {
@@ -332,17 +333,17 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
     }
     let lines = wrap_status_lines(status_lines(state, area.width), area.width);
     let natural = lines.len().max(1) as u16;
-    let board = if state.show_board {
-        state.board()
-    } else {
-        None
-    };
+    let compact_lines = wrap_status_lines(compact_status_lines(state, area.width), area.width);
+    let compact_natural = compact_lines.len().max(1) as u16;
+    let board_snapshot = state.board();
     let board_height = match_panel_height(area.width);
-    let board_candidate = board.is_some() && area.width >= 20 && area.height > board_height;
+    let board_candidate =
+        board_snapshot.is_some() && area.width >= MIN_BOARD_WIDTH && area.height > board_height;
     let mut status_height = natural.min(area.height);
     let mut compact_status = false;
     let mut footer_height = 0u16;
     let mut show_board = false;
+    let mut can_show_board = false;
     if board_candidate {
         let fits = |status_h: u16, footer_h: u16| {
             area.height
@@ -350,27 +351,23 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
                 .saturating_sub(footer_h)
                 >= board_height
         };
-        if fits(natural, 1) {
-            footer_height = 1;
-            show_board = true;
-        } else if fits(natural, 0) {
-            show_board = true;
-        } else if fits(1, 1) {
-            status_height = 1;
-            compact_status = true;
-            footer_height = 1;
-            show_board = true;
-        } else if fits(1, 0) {
-            status_height = 1;
-            compact_status = true;
-            show_board = true;
-        } else {
-            status_height = natural.min(area.height);
+        can_show_board =
+            fits(natural, 1) || (compact_natural < natural && fits(compact_natural, 1));
+        if state.show_board {
+            if fits(natural, 1) {
+                footer_height = 1;
+                show_board = true;
+            } else if compact_natural < natural && fits(compact_natural, 1) {
+                status_height = compact_natural;
+                compact_status = true;
+                footer_height = 1;
+                show_board = true;
+            }
         }
     }
     if !show_board {
         status_height = natural.min(area.height);
-        footer_height = if area.height >= 3 && area.height.saturating_sub(status_height) >= 1 {
+        footer_height = if area.height >= 3 && area.height > status_height {
             1
         } else {
             0
@@ -380,16 +377,8 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
         status_height = 1;
     }
     let status_rect = Rect::new(area.x, area.y, area.width, status_height);
-    if compact_status {
-        if let Some(first) = lines.first().cloned() {
-            frame.render_widget(
-                Paragraph::new(first),
-                Rect::new(status_rect.x, status_rect.y, status_rect.width, 1),
-            );
-        }
-    } else {
-        frame.render_widget(Paragraph::new(lines), status_rect);
-    }
+    let rendered_status = if compact_status { compact_lines } else { lines };
+    frame.render_widget(Paragraph::new(rendered_status), status_rect);
     let body = Rect::new(
         area.x,
         area.y + status_height,
@@ -398,7 +387,7 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
     );
     let mut tabbed = false;
     if show_board {
-        if let Some(snapshot) = board {
+        if let Some(snapshot) = board_snapshot {
             let side_by_side = body.width >= MATCH_WIDTH + 1 + MIN_CONTENT_BESIDE_BOARD
                 && body.height >= MATCH_HEIGHT;
             if side_by_side {
@@ -433,12 +422,26 @@ pub fn render_operation(frame: &mut Frame, area: Rect, state: &OperationState) {
         tabbed = render_content(frame, body, state);
     }
     if footer_height > 0 {
-        let footer = footer_line(state, tabbed);
+        let footer = footer_line(state, tabbed, can_show_board);
         frame.render_widget(
             Paragraph::new(footer),
             Rect::new(area.x, area.y + area.height - footer_height, area.width, 1),
         );
     }
+}
+
+fn compact_status_lines(state: &OperationState, width: u16) -> Vec<Line<'static>> {
+    let snapshot = &state.snapshot;
+    let mut lines = vec![header_line(state, width)];
+    if !snapshot.message.is_empty() {
+        let style = if snapshot.state == "error" {
+            theme::error_style()
+        } else {
+            theme::muted_style()
+        };
+        lines.push(Line::from(Span::styled(snapshot.message.clone(), style)));
+    }
+    lines
 }
 
 fn wrap_status_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
@@ -629,9 +632,14 @@ fn format_duration(ms: u64) -> String {
     }
 }
 
-fn footer_line(state: &OperationState, show_tab_hint: bool) -> Line<'static> {
-    let tab_hint = if show_tab_hint { "tab pane  ·  " } else { "" };
-    let board_hint = if state.board().is_some() {
+fn footer_line(state: &OperationState, show_tab_hint: bool, can_show_board: bool) -> Line<'static> {
+    let quit = if state.is_finished() {
+        "enter/esc/q close"
+    } else {
+        "esc/q stop"
+    };
+    let mut parts = vec![quit.to_string()];
+    if can_show_board && state.board().is_some() {
         let visibility = if state.show_board {
             "b hide board"
         } else {
@@ -644,22 +652,15 @@ fn footer_line(state: &OperationState, show_tab_hint: bool) -> Line<'static> {
         } else {
             "on (paused)"
         };
-        format!(
-            "{visibility}  ·  s sync {sync}  ·  left/right rate {:.1}/s  ·  ",
+        parts.push(format!(
+            "{visibility}  ·  s sync {sync}  ·  left/right rate {:.1}/s",
             state.board_rate_per_second()
-        )
-    } else {
-        String::new()
-    };
-    let quit = if state.is_finished() {
-        "enter/esc/q close"
-    } else {
-        "esc/q stop"
-    };
-    Line::from(Span::styled(
-        format!("{board_hint}{tab_hint}{quit}"),
-        theme::muted_style(),
-    ))
+        ));
+    }
+    if show_tab_hint {
+        parts.push("tab pane".to_string());
+    }
+    Line::from(Span::styled(parts.join("  ·  "), theme::muted_style()))
 }
 
 fn render_content(frame: &mut Frame, area: Rect, state: &OperationState) -> bool {
@@ -1480,6 +1481,55 @@ mod tests {
         assert!(state.is_finished());
         let buffer = render_operation_buffer(60, 10, &state);
         assert!(buffer_text(&buffer).contains("enter/esc/q close"));
+    }
+
+    #[test]
+    fn compact_status_keeps_error_message_and_footer_with_board() {
+        let mut state = OperationState::new("error");
+        let mut snapshot = Snapshot::new("tune");
+        snapshot.state = "error".to_string();
+        snapshot.message = "engine failed during search".to_string();
+        state.apply_snapshot(snapshot);
+        state.apply_board(sample_board_snapshot());
+        let buffer = render_operation_buffer(100, 26, &state);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("engine failed during search"), "{text}");
+        assert!(text.contains("HOLD"), "{text}");
+        assert!(text.contains("enter/esc/q close"), "{text}");
+    }
+
+    #[test]
+    fn small_error_with_board_prioritizes_message_and_close_hint() {
+        let mut state = OperationState::new("done");
+        let mut snapshot = Snapshot::new("tune");
+        snapshot.state = "error".to_string();
+        snapshot.message = "engine exploded".to_string();
+        state.apply_snapshot(snapshot);
+        state.apply_board(sample_board_snapshot());
+        let buffer = render_operation_buffer(100, 24, &state);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("engine exploded"), "{text}");
+        assert!(text.contains("enter/esc/q close"), "{text}");
+    }
+
+    #[test]
+    fn board_controls_are_hidden_when_board_cannot_fit() {
+        let mut state = OperationState::new("narrow");
+        state.apply_snapshot(Snapshot::new("tune"));
+        state.apply_board(sample_board_snapshot());
+        let buffer = render_operation_buffer(80, 24, &state);
+        let text = buffer_text(&buffer);
+        assert!(!text.contains("b hide board"), "{text}");
+        assert!(!text.contains("b show board"), "{text}");
+    }
+
+    #[test]
+    fn board_requires_enough_width_for_all_columns() {
+        let mut state = OperationState::new("narrow");
+        state.apply_snapshot(Snapshot::new("tune"));
+        state.apply_board(sample_board_snapshot());
+        let buffer = render_operation_buffer(21, 60, &state);
+        assert!(!buffer_text(&buffer).contains("HOLD"));
     }
 
     #[test]

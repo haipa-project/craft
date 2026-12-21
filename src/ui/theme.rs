@@ -97,8 +97,8 @@ pub fn error_style() -> Style {
 
 pub fn state_style(state: &str) -> Style {
     match state {
-        "done" => success_style(),
-        "error" => error_style(),
+        "done" | "connected" => success_style(),
+        "error" | "disconnected" => error_style(),
         "waiting" | "retrying" | "connecting" | "stopping" => warning_style(),
         _ => accent_style(),
     }

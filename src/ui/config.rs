@@ -112,8 +112,10 @@ impl SharedPrefs {
                 errors.push("budget: must be between 1 and 100000".to_string());
             }
         }
-        if let Err(message) = validate_host_port(&self.listen) {
-            errors.push(format!("listen: {message}"));
+        if self.serve {
+            if let Err(message) = validate_host_port(&self.listen) {
+                errors.push(format!("listen: {message}"));
+            }
         }
         if let Some(reserve) = self.reserve {
             if reserve == 0 || reserve > crate::connect::MAX_RESERVE {
@@ -123,7 +125,7 @@ impl SharedPrefs {
                 ));
             }
             if !self.serve {
-                errors.push("reserve: requires listen (serve enabled)".to_string());
+                errors.push("reserve: requires Serve enabled".to_string());
             }
         }
         finish(errors)
@@ -156,9 +158,9 @@ impl BoardPrefs {
             || self.rate < MIN_BOARD_RATE_TENTHS as f64 / 10.0
             || self.rate > MAX_BOARD_RATE_TENTHS as f64 / 10.0
         {
-            errors.push("rate: must be between 0.1 and 60.0 updates/s".to_string());
+            errors.push("rate: must be between 0.1 and 60.0 turns/s".to_string());
         } else if (tenths - tenths.round()).abs() > 1e-6 {
-            errors.push("rate: must be a multiple of 0.1 updates/s".to_string());
+            errors.push("rate: must be a multiple of 0.1 turns/s".to_string());
         }
         finish(errors)
     }
@@ -408,6 +410,7 @@ impl TuiConfig {
 pub struct LoadedConfig {
     pub config: TuiConfig,
     pub warning: Option<String>,
+    pub save_blocked: bool,
 }
 
 fn finish(errors: Vec<String>) -> std::result::Result<(), Vec<String>> {
@@ -524,6 +527,7 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
             return Ok(LoadedConfig {
                 config: TuiConfig::default(),
                 warning: None,
+                save_blocked: false,
             });
         }
         Err(error) => {
@@ -534,6 +538,7 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     let fallback = |message: String| LoadedConfig {
         config: TuiConfig::default(),
         warning: Some(message),
+        save_blocked: true,
     };
     let mut value: Value = match serde_json::from_slice(&data) {
         Ok(value) => value,
@@ -638,7 +643,11 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     } else {
         Some(warnings.join("; "))
     };
-    Ok(LoadedConfig { config, warning })
+    Ok(LoadedConfig {
+        config,
+        warning,
+        save_blocked: false,
+    })
 }
 
 fn migrate_legacy_config(value: &mut Value) {
@@ -953,6 +962,7 @@ mod tests {
         save_config_to(&path, &config).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert!(!loaded.save_blocked);
         assert_eq!(loaded.config, config);
         let names: Vec<String> = fs::read_dir(&config_dir)
             .unwrap()
@@ -1007,28 +1017,57 @@ mod tests {
         fs::write(&path, malformed).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config, TuiConfig::default());
+        assert!(loaded.save_blocked);
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("malformed"), "{warning}");
         assert!(warning.contains("unchanged"), "{warning}");
         assert_eq!(fs::read_to_string(&path).unwrap(), malformed);
         fs::write(&path, "[1, 2, 3]").unwrap();
         let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.save_blocked);
         assert!(loaded.warning.unwrap().contains("malformed"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "[1, 2, 3]");
         let bad_type = "{\"version\":1,\"tune\":{\"anchors\":\"many\"}}";
         fs::write(&path, bad_type).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config, TuiConfig::default());
+        assert!(loaded.save_blocked);
         assert!(loaded.warning.unwrap().contains("malformed"));
         assert_eq!(fs::read_to_string(&path).unwrap(), bad_type);
         let future = "{\"version\":99,\"tune\":{\"anchors\":3}}";
         fs::write(&path, future).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config, TuiConfig::default());
+        assert!(loaded.save_blocked);
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("99"), "{warning}");
         assert!(warning.contains("newer"), "{warning}");
         assert_eq!(fs::read_to_string(&path).unwrap(), future);
+    }
+
+    #[test]
+    fn listen_and_reserve_validation_depends_on_serve() {
+        let mut shared = SharedPrefs {
+            listen: "not-an-address".to_string(),
+            ..SharedPrefs::default()
+        };
+        assert!(shared.validate().is_ok());
+        shared.reserve = Some(2);
+        let errors = shared.validate().unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains("Serve enabled")),
+            "{errors:?}"
+        );
+        assert!(
+            !errors.iter().any(|error| error.contains("listen")),
+            "{errors:?}"
+        );
+        shared.serve = true;
+        let errors = shared.validate().unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.starts_with("listen:")),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -1210,6 +1249,7 @@ mod tests {
         fs::write(&path, raw).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config.tune.anchors, 0);
+        assert!(!loaded.save_blocked);
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("need attention"), "{warning}");
         assert!(warning.contains("tune.anchors"), "{warning}");
@@ -1242,6 +1282,7 @@ mod tests {
         config.tune.matches_per_anchor = 0;
         config.tune.position_start = f64::NAN;
         config.tune.state.clear();
+        config.shared.serve = true;
         config.shared.listen = "nope".to_string();
         config.compare.games = 0;
         config.compare.seeds = "1,two".to_string();

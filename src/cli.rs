@@ -177,7 +177,10 @@ pub fn run(shutdown: Arc<AtomicBool>) -> Result<i32> {
     let engine = engine_binary(cli_engine.clone());
     match cli.command.unwrap_or(Command::Tui) {
         Command::Tui => {
-            crate::ui::dashboard::run(cli_engine)?;
+            if cli.plain {
+                bail!("--plain is not supported for the tui command");
+            }
+            crate::ui::dashboard::run(cli_engine, shutdown)?;
             Ok(0)
         }
         Command::Tune(args) => run_tune(args, engine, cli.plain, shutdown),
@@ -200,7 +203,7 @@ where
     F: FnOnce(Arc<dyn Reporter>, Arc<AtomicBool>) -> Result<()> + Send + 'static,
 {
     if use_tui(plain) {
-        match crate::ui::run_operation_tui(title, operation) {
+        match crate::ui::run_operation_tui(title, Arc::clone(&shutdown), operation) {
             Ok(()) => Ok(0),
             Err(error) if error.to_string().contains("interrupted") => Ok(130),
             Err(error) => Err(error),

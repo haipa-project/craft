@@ -396,6 +396,14 @@ fn running_finishes_final_view_and_returns_to_setup_same_page() {
     assert!(text.contains("haipa-craft compare"), "{text}");
     assert!(text.contains("[done]"), "{text}");
     assert_eq!(
+        app.handle_running_key(&key(KeyCode::Tab)),
+        RunningControl::Continue
+    );
+    assert_eq!(
+        app.running.as_ref().unwrap().state.active_pane(),
+        crate::ui::operation::OperationPane::Logs
+    );
+    assert_eq!(
         app.handle_running_key(&key(KeyCode::Enter)),
         RunningControl::ReturnSetup
     );

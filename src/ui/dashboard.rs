@@ -38,11 +38,11 @@ const TICK: Duration = Duration::from_millis(33);
 const CANCEL_JOIN_TIMEOUT: Duration = Duration::from_millis(2000);
 const LABEL_WIDTH: usize = 20;
 
-pub fn run(cli_engine: Option<PathBuf>) -> Result<()> {
+pub fn run(cli_engine: Option<PathBuf>, shutdown: Arc<AtomicBool>) -> Result<()> {
     let mut terminal = ratatui::try_init().context("cannot initialize terminal")?;
     let result = set_alternate_scroll(false)
         .context("cannot disable terminal mouse wheel scrolling")
-        .and_then(|()| run_dashboard(&mut terminal, cli_engine));
+        .and_then(|()| run_dashboard(&mut terminal, cli_engine, shutdown));
     let _ = set_alternate_scroll(true);
     let restore = ratatui::try_restore();
     match (result, restore) {
@@ -63,18 +63,32 @@ fn set_alternate_scroll(enabled: bool) -> std::io::Result<()> {
     stdout.flush()
 }
 
-fn run_dashboard(terminal: &mut DefaultTerminal, cli_engine: Option<PathBuf>) -> Result<()> {
-    let (config, load_warning) = match TuiConfig::load() {
-        Ok(loaded) => (loaded.config, loaded.warning),
+fn run_dashboard(
+    terminal: &mut DefaultTerminal,
+    cli_engine: Option<PathBuf>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
+    let (config, load_warning, save_blocked) = match TuiConfig::load() {
+        Ok(loaded) => (loaded.config, loaded.warning, loaded.save_blocked),
         Err(error) => (
             TuiConfig::default(),
             Some(format!("cannot load preferences: {error:#}")),
+            true,
         ),
     };
     let mut app = Dashboard::new(config, load_warning, cli_engine);
+    app.save_blocked = save_blocked;
     let mut redraw = true;
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            if let Some(running) = app.running.as_mut() {
+                running.cancel.store(true, Ordering::SeqCst);
+                running.state.board_control().release();
+            }
+            break;
+        }
         let mut changed = false;
+        changed |= app.poll_stopping();
         if app.running.is_some() {
             changed |= app.poll_running();
             if let Some(running) = app.running.as_mut() {
@@ -256,7 +270,7 @@ const SHARED_FIELDS: &[FieldDef] = &[
         "reserve",
         "Host reserve",
         FieldKind::OptionalInteger,
-        "Matches held for local workers while serving helpers. Empty uses the local worker count.",
+        "Matches held for local workers while Serve is Yes. Empty uses Tune Threads on Tune when set; Compare uses CPU count - 1.",
     ),
     field(
         "log",
@@ -313,7 +327,7 @@ const TUNE_FIELDS: &[FieldDef] = &[
         "state",
         "State file",
         FieldKind::Text,
-        "State file rewritten atomically after every match and generation. Rerun the same command to resume.",
+        "State file rewritten atomically after every match and generation. Rerun the operation to resume.",
     ),
     field(
         "anchor_output",
@@ -334,7 +348,7 @@ const COMPARE_FIELDS: &[FieldDef] = &[
         "engine_first",
         "Engine 1",
         FieldKind::Engine,
-        "Engine binary for the first player. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
+        "Engine binary for the first player. Left/Right, Enter or Space cycles through executable files; empty follows the effective Shared Engine.",
     ),
     field(
         "budget_first",
@@ -352,7 +366,7 @@ const COMPARE_FIELDS: &[FieldDef] = &[
         "engine_second",
         "Engine 2",
         FieldKind::Engine,
-        "Engine binary for the second player. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
+        "Engine binary for the second player. Left/Right, Enter or Space cycles through executable files; empty follows the effective Shared Engine.",
     ),
     field(
         "budget_second",
@@ -403,7 +417,7 @@ const CONNECT_FIELDS: &[FieldDef] = &[
         "engine_second",
         "Engine 2",
         FieldKind::Engine,
-        "Secondary engine binary for two-engine compare hosts. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
+        "Secondary engine binary for two-engine compare hosts. Left/Right, Enter or Space cycles through executable files; empty follows the effective Shared Engine.",
     ),
 ];
 
@@ -477,6 +491,21 @@ fn effective_engine_override_name(config: &TuiConfig, override_name: &str) -> St
     }
 }
 
+fn effective_engine_override_display(
+    config: &TuiConfig,
+    override_name: &str,
+    cli_engine: Option<&Path>,
+) -> String {
+    let trimmed = override_name.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if let Some(path) = cli_engine {
+        path.display().to_string()
+    } else {
+        selected_engine_name(config)
+    }
+}
+
 fn effective_budget(config: &TuiConfig, override_budget: Option<u64>) -> u64 {
     override_budget.unwrap_or_else(|| config.shared.budget.unwrap_or(DEFAULT_BUDGET))
 }
@@ -509,7 +538,7 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
         (Page::Shared, "reserve") => config
             .shared
             .reserve
-            .unwrap_or_else(default_threads)
+            .unwrap_or_else(|| config.tune.threads.unwrap_or_else(default_threads))
             .to_string(),
         (Page::Shared, "log") => config.shared.log.clone(),
         (Page::Tune, "threads") => config
@@ -685,12 +714,64 @@ fn cycle_platform_field(config: &mut TuiConfig, page: Page, id: &str, forward: b
     true
 }
 
+#[cfg(test)]
 fn cycle_engine_field(config: &mut TuiConfig, page: Page, id: &str, forward: bool) -> bool {
+    cycle_engine_field_with(config, page, id, forward, None)
+}
+
+fn cycle_engine_field_with(
+    config: &mut TuiConfig,
+    page: Page,
+    id: &str,
+    forward: bool,
+    cli_engine: Option<&Path>,
+) -> bool {
     let entries = discover_engine_names(&config.engines_dir);
     if entries.is_empty() {
         return false;
     }
     let shared = selected_engine_name(config);
+    let is_override = matches!(
+        (page, id),
+        (Page::Compare, "engine_first")
+            | (Page::Compare, "engine_second")
+            | (Page::Connect, "engine_second")
+    );
+    if is_override && cli_engine.is_some() {
+        let current = match (page, id) {
+            (Page::Compare, "engine_first") => config.compare.engine_first.trim().to_string(),
+            (Page::Compare, "engine_second") => config.compare.engine_second.trim().to_string(),
+            (Page::Connect, "engine_second") => config.connect.engine_second.trim().to_string(),
+            _ => return false,
+        };
+        let current_index = if current.is_empty() {
+            Some(0)
+        } else {
+            entries
+                .iter()
+                .position(|name| name == &current)
+                .map(|index| index + 1)
+        };
+        let len = entries.len() + 1;
+        let delta = if forward { 1isize } else { -1 };
+        let next = match current_index {
+            Some(index) => (index as isize + delta).rem_euclid(len as isize) as usize,
+            None if forward => 1,
+            None => len - 1,
+        };
+        let chosen = if next == 0 {
+            String::new()
+        } else {
+            entries[next - 1].clone()
+        };
+        match (page, id) {
+            (Page::Compare, "engine_first") => config.compare.engine_first = chosen,
+            (Page::Compare, "engine_second") => config.compare.engine_second = chosen,
+            (Page::Connect, "engine_second") => config.connect.engine_second = chosen,
+            _ => return false,
+        }
+        return true;
+    }
     let current = match (page, id) {
         (Page::Shared, "engine") => shared.clone(),
         (Page::Compare, "engine_first") => {
@@ -864,6 +945,7 @@ struct Running {
 struct Dashboard {
     config: TuiConfig,
     load_warning: Option<String>,
+    save_blocked: bool,
     status: Option<StatusMessage>,
     cli_engine: Option<PathBuf>,
     page: Page,
@@ -873,6 +955,7 @@ struct Dashboard {
     editing: Option<EditState>,
     help_visible: bool,
     running: Option<Running>,
+    stopping: Option<JoinHandle<Result<()>>>,
     board_prefs_dirty: bool,
 }
 
@@ -911,6 +994,7 @@ impl Dashboard {
         Self {
             config,
             load_warning,
+            save_blocked: false,
             status: None,
             cli_engine,
             page: Page::Tune,
@@ -920,8 +1004,67 @@ impl Dashboard {
             editing: None,
             help_visible: false,
             running: None,
+            stopping: None,
             board_prefs_dirty: false,
         }
+    }
+
+    fn field_value(&self, page: Page, id: &str) -> String {
+        match (page, id) {
+            (Page::Compare, "engine_first") => effective_engine_override_display(
+                &self.config,
+                &self.config.compare.engine_first,
+                self.cli_engine.as_deref(),
+            ),
+            (Page::Compare, "engine_second") => effective_engine_override_display(
+                &self.config,
+                &self.config.compare.engine_second,
+                self.cli_engine.as_deref(),
+            ),
+            (Page::Connect, "engine_second") => effective_engine_override_display(
+                &self.config,
+                &self.config.connect.engine_second,
+                self.cli_engine.as_deref(),
+            ),
+            _ => field_value(&self.config, page, id),
+        }
+    }
+
+    fn materialize_engine_selection(&mut self) {
+        if self.cli_engine.is_none() {
+            let selected = selected_engine_name(&self.config);
+            if !selected.is_empty() && self.config.engine.trim() != selected {
+                self.config.engine = selected;
+            }
+        }
+    }
+
+    fn poll_stopping(&mut self) -> bool {
+        let Some(handle) = self.stopping.as_ref() else {
+            return false;
+        };
+        if !handle.is_finished() {
+            return false;
+        }
+        let handle = self.stopping.take().expect("stopping handle is present");
+        match handle.join() {
+            Ok(Ok(())) => {
+                self.set_status(StatusKind::Info, "previous operation stopped");
+            }
+            Ok(Err(error)) => {
+                self.set_status(
+                    StatusKind::Error,
+                    format!("stopped operation failed: {error:#}"),
+                );
+            }
+            Err(_) => {
+                self.set_status(
+                    StatusKind::Error,
+                    "stopped operation thread panicked".to_string(),
+                );
+            }
+        }
+        true
     }
 
     fn engine_choice(&self) -> Option<(PathBuf, EngineSource)> {
@@ -1057,7 +1200,7 @@ impl Dashboard {
         let Some(field) = self.fields().get(self.focus).copied() else {
             return;
         };
-        let buffer = field_value(&self.config, self.page, field.id);
+        let buffer = self.field_value(self.page, field.id);
         self.editing = Some(EditState::new(self.focus, buffer));
         self.status = None;
     }
@@ -1072,6 +1215,13 @@ impl Dashboard {
             self.editing = None;
             return true;
         };
+        if field.kind == FieldKind::OptionalInteger
+            && buffer == field_value(&self.config, self.page, field.id)
+        {
+            self.editing = None;
+            self.status = None;
+            return true;
+        }
         match assign_text(&mut self.config, self.page, field.id, &buffer) {
             Ok(()) => {
                 self.editing = None;
@@ -1101,7 +1251,13 @@ impl Dashboard {
                 }
             }
             FieldKind::Engine => {
-                if cycle_engine_field(&mut self.config, self.page, field.id, true) {
+                if cycle_engine_field_with(
+                    &mut self.config,
+                    self.page,
+                    field.id,
+                    true,
+                    self.cli_engine.as_deref(),
+                ) {
                     self.status = None;
                 }
             }
@@ -1130,7 +1286,13 @@ impl Dashboard {
                 }
             }
             FieldKind::Engine => {
-                if cycle_engine_field(&mut self.config, self.page, field.id, true) {
+                if cycle_engine_field_with(
+                    &mut self.config,
+                    self.page,
+                    field.id,
+                    true,
+                    self.cli_engine.as_deref(),
+                ) {
                     self.status = None;
                 }
             }
@@ -1146,7 +1308,13 @@ impl Dashboard {
             FieldKind::Platform => {
                 cycle_platform_field(&mut self.config, self.page, field.id, forward)
             }
-            FieldKind::Engine => cycle_engine_field(&mut self.config, self.page, field.id, forward),
+            FieldKind::Engine => cycle_engine_field_with(
+                &mut self.config,
+                self.page,
+                field.id,
+                forward,
+                self.cli_engine.as_deref(),
+            ),
             _ => false,
         };
         if changed {
@@ -1167,7 +1335,10 @@ impl Dashboard {
             Err(errors) => {
                 self.set_status(
                     StatusKind::Error,
-                    format!("cannot start: {}", errors.join("; ")),
+                    format!(
+                        "cannot start: {}",
+                        validation_errors_with_labels(self.page, errors).join("; ")
+                    ),
                 );
                 SetupAction::None
             }
@@ -1175,7 +1346,15 @@ impl Dashboard {
     }
 
     fn save_preferences(&mut self) {
-        match self.config.save() {
+        if self.save_blocked {
+            self.set_status(
+                StatusKind::Error,
+                "cannot save preferences: existing TUI preferences file was left unchanged after a load warning; fix or remove it and restart",
+            );
+            return;
+        }
+        self.materialize_engine_selection();
+        match save_config_with_labels(&self.config) {
             Ok(()) => {
                 self.load_warning = None;
                 self.set_status(StatusKind::Success, "preferences saved");
@@ -1329,10 +1508,20 @@ impl Dashboard {
             );
             return;
         }
+        if self.stopping.is_some() {
+            self.set_status(
+                StatusKind::Error,
+                "cannot start: previous operation is still stopping",
+            );
+            return;
+        }
         if let Err(errors) = validate_page(&self.config, page) {
             self.set_status(
                 StatusKind::Error,
-                format!("cannot start: {}", errors.join("; ")),
+                format!(
+                    "cannot start: {}",
+                    validation_errors_with_labels(page, errors).join("; ")
+                ),
             );
             return;
         }
@@ -1343,18 +1532,22 @@ impl Dashboard {
                 return;
             }
         };
-        if let Err(error) = self.config.save() {
-            self.set_status(
-                StatusKind::Error,
-                format!("cannot save preferences: {error:#}"),
-            );
-            return;
+        self.materialize_engine_selection();
+        if !self.save_blocked {
+            match save_config_with_labels(&self.config) {
+                Ok(()) => self.load_warning = None,
+                Err(error) => {
+                    self.load_warning = Some(format!("cannot save preferences: {error:#}"));
+                }
+            }
         }
-        self.load_warning = None;
         let board_control = Arc::new(BoardControl::default());
         let mut state = OperationState::new(operation_title(page))
             .with_board_control(Arc::clone(&board_control));
         state.apply_board_prefs(&self.config.board);
+        if let Some(warning) = &self.load_warning {
+            state.apply_log(&format!("warning: {warning}"));
+        }
         let (reporter, receiver) =
             runner::channel_reporter_with_control(Arc::clone(&board_control));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1422,7 +1615,16 @@ impl Dashboard {
 
     fn persist_board_preferences(&mut self) {
         self.board_prefs_dirty = false;
-        match self.config.save() {
+        if self.save_blocked {
+            let message = "cannot save preferences: existing TUI preferences file was left unchanged after a load warning";
+            if let Some(running) = self.running.as_mut() {
+                running.state.apply_log(&format!("error: {message}"));
+            } else {
+                self.set_status(StatusKind::Error, message.to_string());
+            }
+            return;
+        }
+        match save_config_with_labels(&self.config) {
             Ok(()) => self.load_warning = None,
             Err(error) => {
                 let message = format!("cannot save preferences: {error:#}");
@@ -1457,13 +1659,24 @@ impl Dashboard {
             return RunningControl::Continue;
         }
         if is_ctrl_c(key) {
-            if let Some(running) = self.running.as_mut() {
+            let leftover = if let Some(running) = self.running.as_mut() {
                 running.cancel.store(true, Ordering::SeqCst);
                 running.state.board_control().release();
-                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
+                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT)
+            } else {
+                None
+            };
+            if let Some(handle) = leftover {
+                self.stopping = Some(handle);
             }
             self.running = None;
             return RunningControl::ExitDashboard;
+        }
+        if key.code == KeyCode::Tab {
+            if let Some(running) = self.running.as_mut() {
+                running.state.toggle_pane();
+            }
+            return RunningControl::Continue;
         }
         let finished = self
             .running
@@ -1495,23 +1708,27 @@ impl Dashboard {
             self.refresh_board_preferences();
             return RunningControl::Continue;
         }
-        if key.code == KeyCode::Tab {
-            if let Some(running) = self.running.as_mut() {
-                running.state.toggle_pane();
-            }
-            return RunningControl::Continue;
-        }
         if matches!(
             key.code,
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q')
         ) {
-            if let Some(running) = self.running.as_mut() {
+            let leftover = if let Some(running) = self.running.as_mut() {
                 running.cancel.store(true, Ordering::SeqCst);
                 running.state.board_control().release();
-                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
-            }
+                wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT)
+            } else {
+                None
+            };
             self.running = None;
-            self.set_status(StatusKind::Info, "run stopped");
+            if let Some(handle) = leftover {
+                self.stopping = Some(handle);
+                self.set_status(
+                    StatusKind::Error,
+                    "operation is still stopping; wait for it to finish before starting another run",
+                );
+            } else {
+                self.set_status(StatusKind::Info, "run stopped");
+            }
             return RunningControl::ReturnSetup;
         }
         RunningControl::Continue
@@ -1525,6 +1742,72 @@ fn validate_page(config: &TuiConfig, page: Page) -> std::result::Result<(), Vec<
         Page::Compare => combine_errors(config.shared.validate(), config.compare.validate()),
         Page::Connect => config.connect.validate(),
     }
+}
+
+fn validation_errors_with_labels(page: Page, errors: Vec<String>) -> Vec<String> {
+    let mut fields: Vec<&FieldDef> = Vec::new();
+    if matches!(page, Page::Tune | Page::Compare) {
+        fields.extend(SHARED_FIELDS.iter());
+    }
+    fields.extend(page_fields(page).iter());
+    errors
+        .into_iter()
+        .map(|error| {
+            let Some((key, rest)) = error.split_once(':') else {
+                return error;
+            };
+            match fields.iter().find(|field| field.id == key) {
+                Some(field) => format!("{}:{rest}", field.label),
+                None => error,
+            }
+        })
+        .collect()
+}
+
+fn validation_errors_from_config(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .map(|error| {
+            let Some((key, rest)) = error.split_once(':') else {
+                return error.clone();
+            };
+            let (page_name, field_id) = match key.split_once('.') {
+                Some((page, field)) => (Some(page), field),
+                None => (None, key),
+            };
+            let label = match (page_name, field_id) {
+                (None, "version") => Some("Version"),
+                (None, "engines_dir") => Some("Engines directory"),
+                (Some("board"), "visible") => Some("Board visible"),
+                (Some("board"), "sync") => Some("Board sync"),
+                (Some("board"), "rate") => Some("Board rate"),
+                (Some(page_name), field_id) => Page::ALL
+                    .iter()
+                    .find(|page| page.as_str() == page_name)
+                    .and_then(|page| {
+                        page_fields(*page)
+                            .iter()
+                            .find(|field| field.id == field_id)
+                            .map(|field| field.label)
+                    }),
+                _ => None,
+            };
+            match label {
+                Some(label) => format!("{label}:{rest}"),
+                None => error.clone(),
+            }
+        })
+        .collect()
+}
+
+fn save_config_with_labels(config: &TuiConfig) -> Result<()> {
+    if let Err(errors) = config.validate() {
+        bail!(
+            "refusing to save invalid TUI preferences: {}",
+            validation_errors_from_config(&errors).join("; ")
+        );
+    }
+    config.save()
 }
 
 fn combine_errors(
@@ -1558,18 +1841,20 @@ fn is_ctrl_s(key: &KeyEvent) -> bool {
         && key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
-fn wait_for_worker(handle: &mut Option<JoinHandle<Result<()>>>, timeout: Duration) {
-    let Some(worker) = handle.take() else {
-        return;
-    };
+fn wait_for_worker(
+    handle: &mut Option<JoinHandle<Result<()>>>,
+    timeout: Duration,
+) -> Option<JoinHandle<Result<()>>> {
+    let worker = handle.take()?;
     let deadline = Instant::now() + timeout;
     while !worker.is_finished() {
         if Instant::now() >= deadline {
-            return;
+            return Some(worker);
         }
         thread::sleep(Duration::from_millis(10));
     }
     let _ = worker.join();
+    None
 }
 
 struct FileReporter {
@@ -1747,7 +2032,7 @@ fn resolve_listen(
 ) -> Result<(Option<String>, Option<usize>)> {
     if !serve {
         if reserve.is_some() {
-            bail!("reserve requires listen (serve enabled)");
+            bail!("reserve requires Serve enabled");
         }
         return Ok((None, None));
     }
@@ -1948,20 +2233,14 @@ fn fit_footer(footer: FooterLines, max: usize) -> Vec<Line<'static>> {
         return Vec::new();
     }
     let status = footer.status;
-    let hint = footer.hint;
-    if status.len() + hint.len() <= max {
-        let mut lines = status;
-        lines.extend(hint);
-        return lines;
+    let mut hint = footer.hint;
+    if status.len() >= max {
+        let start = status.len() - max;
+        return status[start..].to_vec();
     }
-    if hint.len() >= max {
-        let mut lines = hint;
-        lines.truncate(max);
-        return lines;
-    }
-    let keep = max - hint.len();
-    let start = status.len().saturating_sub(keep);
-    let mut lines: Vec<Line<'static>> = status[start..].to_vec();
+    let mut lines = status;
+    let remaining = max - lines.len();
+    hint.truncate(remaining);
     lines.extend(hint);
     lines
 }
@@ -2053,9 +2332,10 @@ fn build_help_lines(width: u16) -> Vec<Line<'static>> {
     let entries = [
         ("Up/Down or j/k", "move field focus"),
         (
-            "Enter / Space",
+            "Enter",
             "edit text, toggle boolean, cycle platform or engine selector",
         ),
+        ("Space", "toggle boolean, cycle platform or engine selector"),
         (
             "Left/Right",
             "cycle platform or engine selector, or move text cursor",
@@ -2251,7 +2531,7 @@ fn render_form(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
                 render_edit_value(buf, inner, value_x, row_y, edit, value_width);
             }
         } else {
-            let raw = field_value(&app.config, app.page, field.id);
+            let raw = app.field_value(app.page, field.id);
             let (display, style) = display_field(field, &raw, focused);
             put(buf, inner, value_x, row_y, &display, style);
         }

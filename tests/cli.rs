@@ -49,6 +49,17 @@ fn invalid_usage_exits_two() {
 }
 
 #[test]
+fn tui_rejects_plain_mode() {
+    let output = Command::new(binary())
+        .args(["--plain", "tui"])
+        .output()
+        .expect("run plain tui");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("--plain is not supported"), "{error}");
+}
+
+#[test]
 fn tune_rejects_invalid_anchor_count_before_starting_engine() {
     let output = Command::new(binary())
         .args([

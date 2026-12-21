@@ -45,8 +45,12 @@ impl BoardControl {
     }
 
     pub fn set_sync(&self, enabled: bool) {
-        let _state = self.sync_state.lock().expect("board sync state poisoned");
-        self.sync.store(enabled, Ordering::SeqCst);
+        let mut state = self.sync_state.lock().expect("board sync state poisoned");
+        let previous = self.sync.swap(enabled, Ordering::SeqCst);
+        if previous != enabled {
+            state.sent = 0;
+            state.rendered = 0;
+        }
         self.sync_cv.notify_all();
     }
 
@@ -107,7 +111,7 @@ impl BoardControl {
 
     pub fn mark_rendered(&self) {
         let mut state = self.sync_state.lock().expect("board sync state poisoned");
-        state.rendered = state.sent;
+        state.rendered = state.rendered.saturating_add(1);
         self.sync_cv.notify_all();
     }
 }
@@ -447,6 +451,38 @@ mod tests {
             .map(|item| item.turn)
             .collect();
         assert_eq!(turns, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn render_acknowledgement_tracks_each_frame_in_order() {
+        let control = Arc::new(BoardControl::new());
+        control.set_sync(true);
+        let reporter = Arc::new(RecordingReporter {
+            control: Some(Arc::clone(&control)),
+            ..RecordingReporter::default()
+        });
+        let observer = featured_board_observer(reporter.clone(), Duration::from_secs(60));
+        let first_observer = Arc::clone(&observer);
+        let first = thread::spawn(move || first_observer(snapshot(3, 1, false)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while reporter.snapshots.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(reporter.snapshots.lock().unwrap().len(), 1);
+        assert!(!first.is_finished());
+        let second_observer = Arc::clone(&observer);
+        let second = thread::spawn(move || second_observer(snapshot(3, 2, false)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while reporter.snapshots.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(reporter.snapshots.lock().unwrap().len(), 2);
+        control.mark_rendered();
+        first.join().unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert!(!second.is_finished());
+        control.mark_rendered();
+        second.join().unwrap();
     }
 
     #[test]

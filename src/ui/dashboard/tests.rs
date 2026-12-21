@@ -153,6 +153,195 @@ fn field_definitions_match_config_field_ids() {
     let mut configured = TuiConfig::default();
     configured.connect.workers = Some(4);
     assert_eq!(field_value(&configured, Page::Connect, "reserve"), "4");
+    configured.tune.threads = Some(4);
+    assert_eq!(field_value(&configured, Page::Shared, "reserve"), "4");
+}
+
+#[test]
+fn committing_unchanged_optional_field_preserves_unset_value() {
+    let mut app = test_dashboard();
+    app.switch_page(Page::Shared);
+    app.focus = 6;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.editing.as_ref().unwrap().buffer,
+        default_threads().to_string()
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), SetupAction::None);
+    assert!(app.editing.is_none());
+    assert_eq!(app.config.shared.reserve, None);
+    assert!(app.config.shared.validate().is_ok());
+}
+
+#[test]
+fn small_dashboard_preserves_edit_error_over_hint() {
+    let mut app = test_dashboard();
+    app.focus = 0;
+    press(&mut app, KeyCode::Enter);
+    press_char(&mut app, 'x');
+    press(&mut app, KeyCode::Enter);
+    assert!(app.editing.is_some());
+    let text = buffer_text(&render_buffer(40, 12, &mut app));
+    assert!(text.contains("error: Threads"), "{text}");
+}
+
+#[test]
+fn save_validation_errors_use_field_labels() {
+    let mut app = test_dashboard();
+    app.config.compare.games = 0;
+    app.save_preferences();
+    let status = app.status.as_ref().unwrap();
+    assert_eq!(status.kind, StatusKind::Error);
+    assert!(status.text.contains("Games:"), "{}", status.text);
+    assert!(!status.text.contains("compare.games"), "{}", status.text);
+}
+
+#[test]
+fn blocked_preferences_refuse_save_and_keep_warning() {
+    let mut app = Dashboard::new(
+        TuiConfig::default(),
+        Some("malformed preferences".to_string()),
+        None,
+    );
+    app.save_blocked = true;
+    app.save_preferences();
+    let status = app.status.as_ref().unwrap();
+    assert_eq!(status.kind, StatusKind::Error);
+    assert!(status.text.contains("left unchanged"), "{}", status.text);
+    assert_eq!(app.load_warning.as_deref(), Some("malformed preferences"));
+    let mut state = OperationState::new("run");
+    runner::persist_board_preferences(&app.config, &mut state, true);
+    assert!(
+        state
+            .logs()
+            .iter()
+            .any(|line| line.contains("left unchanged")),
+        "{:?}",
+        state.logs().iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn cli_engine_flag_display_and_cycle_override_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["alpha", "beta"] {
+        write_executable(dir.path(), name);
+    }
+    let mut app = Dashboard::new(
+        engines_config(dir.path()),
+        None,
+        Some(PathBuf::from("/opt/override")),
+    );
+    assert_eq!(
+        app.field_value(Page::Compare, "engine_first"),
+        "/opt/override"
+    );
+    assert_eq!(
+        app.field_value(Page::Connect, "engine_second"),
+        "/opt/override"
+    );
+    let flag = PathBuf::from("/opt/override");
+    assert!(cycle_engine_field_with(
+        &mut app.config,
+        Page::Compare,
+        "engine_first",
+        true,
+        Some(&flag)
+    ));
+    assert_eq!(app.config.compare.engine_first, "alpha");
+    assert_eq!(app.field_value(Page::Compare, "engine_first"), "alpha");
+    assert!(cycle_engine_field_with(
+        &mut app.config,
+        Page::Compare,
+        "engine_first",
+        false,
+        Some(&flag)
+    ));
+    assert_eq!(app.config.compare.engine_first, "");
+    assert_eq!(
+        app.field_value(Page::Compare, "engine_first"),
+        "/opt/override"
+    );
+}
+
+#[test]
+fn stopping_worker_blocks_new_run_until_joined() {
+    let mut app = test_dashboard();
+    app.stopping = Some(thread::spawn(|| {
+        thread::sleep(Duration::from_millis(30));
+        Ok(())
+    }));
+    app.start_run(Page::Tune);
+    assert!(app.running.is_none());
+    let status = app.status.as_ref().unwrap();
+    assert_eq!(status.kind, StatusKind::Error);
+    assert!(status.text.contains("still stopping"), "{}", status.text);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.stopping.is_some() && Instant::now() < deadline {
+        app.poll_stopping();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.stopping.is_none());
+    assert_eq!(
+        app.status.as_ref().unwrap().text,
+        "previous operation stopped"
+    );
+}
+
+#[test]
+fn wait_for_worker_returns_unfinished_handle() {
+    let mut handle = Some(thread::spawn(|| {
+        thread::sleep(Duration::from_millis(50));
+        Ok(())
+    }));
+    let leftover = wait_for_worker(&mut handle, Duration::from_millis(1));
+    assert!(leftover.is_some());
+    leftover.unwrap().join().unwrap().unwrap();
+}
+
+#[test]
+fn effective_engine_selection_is_materialized() {
+    let dir = tempfile::tempdir().unwrap();
+    write_executable(dir.path(), "alpha");
+    write_executable(dir.path(), "beta");
+    let mut app = Dashboard::new(engines_config(dir.path()), None, None);
+    app.materialize_engine_selection();
+    assert_eq!(app.config.engine, "alpha");
+    let mut flagged = Dashboard::new(
+        engines_config(dir.path()),
+        None,
+        Some(PathBuf::from("/opt/flag")),
+    );
+    flagged.materialize_engine_selection();
+    assert!(flagged.config.engine.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_unrelated_preferences_do_not_block_starting_operation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("engine");
+    fs::write(&engine, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = engines_config(dir.path());
+    config.board.rate = 30.05;
+    config.compare.games = 0;
+    let mut app = Dashboard::new(config, None, None);
+    app.page = Page::Tune;
+    app.start_run(Page::Tune);
+    assert!(app.running.is_some(), "{:?}", app.status);
+    assert!(app
+        .load_warning
+        .as_ref()
+        .is_some_and(|warning| warning.contains("cannot save preferences")));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !app.running.as_ref().is_some_and(|running| running.finished) && Instant::now() < deadline
+    {
+        app.poll_running();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.running.as_ref().is_some_and(|running| running.finished));
 }
 
 #[test]
@@ -387,12 +576,12 @@ fn run_key_validates_the_active_page_before_starting() {
     let status = app.status.as_ref().unwrap();
     assert!(status.text.contains("cannot start"), "{}", status.text);
     assert!(
-        status.text.contains("anchors: must be at least 1"),
+        status.text.contains("Anchors: must be at least 1"),
         "{}",
         status.text
     );
     assert!(
-        status.text.contains("reserve: requires listen"),
+        status.text.contains("Host reserve: requires Serve enabled"),
         "{}",
         status.text
     );
@@ -400,7 +589,7 @@ fn run_key_validates_the_active_page_before_starting() {
     assert_eq!(app.page, Page::Connect);
     app.config.connect.address = "bad".to_string();
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
-    assert!(app.status.as_ref().unwrap().text.contains("address"));
+    assert!(app.status.as_ref().unwrap().text.contains("Address"));
     app.config.connect.address = DEFAULT_LISTEN.to_string();
     assert_eq!(press_char(&mut app, 'r'), SetupAction::Start(Page::Connect));
     assert_eq!(
@@ -414,12 +603,12 @@ fn run_key_validates_the_active_page_before_starting() {
     let status = app.status.as_ref().unwrap();
     assert!(status.text.contains("cannot start"), "{}", status.text);
     assert!(
-        status.text.contains("games: must be at least 1"),
+        status.text.contains("Games: must be at least 1"),
         "{}",
         status.text
     );
     assert!(
-        status.text.contains("reserve: requires listen"),
+        status.text.contains("Host reserve: requires Serve enabled"),
         "{}",
         status.text
     );

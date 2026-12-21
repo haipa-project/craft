@@ -71,16 +71,21 @@ impl Reporter for ChannelReporter {
     }
 }
 
-pub fn run_operation_tui<F>(title: impl Into<String>, start: F) -> Result<()>
+pub fn run_operation_tui<F>(
+    title: impl Into<String>,
+    shutdown: Arc<AtomicBool>,
+    start: F,
+) -> Result<()>
 where
     F: FnOnce(Arc<dyn Reporter>, Arc<AtomicBool>) -> Result<()> + Send + 'static,
 {
     let title = title.into();
-    let (config, config_warning) = match TuiConfig::load() {
-        Ok(loaded) => (loaded.config, loaded.warning),
+    let (config, config_warning, save_blocked) = match TuiConfig::load() {
+        Ok(loaded) => (loaded.config, loaded.warning, loaded.save_blocked),
         Err(error) => (
             TuiConfig::default(),
             Some(format!("cannot load preferences: {error:#}")),
+            true,
         ),
     };
     let board_control = Arc::new(BoardControl::default());
@@ -91,6 +96,8 @@ where
         board_control,
         config,
         config_warning,
+        save_blocked,
+        shutdown,
         start,
     );
     let restore = ratatui::try_restore();
@@ -101,12 +108,15 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_session<F>(
     terminal: &mut DefaultTerminal,
     title: &str,
     board_control: Arc<BoardControl>,
     mut config: TuiConfig,
     config_warning: Option<String>,
+    save_blocked: bool,
+    shutdown: Arc<AtomicBool>,
     start: F,
 ) -> Result<()>
 where
@@ -130,6 +140,14 @@ where
     let mut running = true;
     let mut redraw = true;
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            cancel.store(true, Ordering::SeqCst);
+            state.board_control().release();
+            if let Some(worker) = handle.take() {
+                let _ = join_worker(worker);
+            }
+            return Err(anyhow!("operation interrupted"));
+        }
         let mut changed = drain_messages(&receiver, &mut state);
         if running {
             let finished = handle.as_ref().is_some_and(JoinHandle::is_finished);
@@ -157,7 +175,7 @@ where
         let timeout = operation_poll_timeout(&state, running);
         if !event::poll(timeout).context("cannot poll terminal events")? {
             if board_prefs_dirty {
-                persist_board_preferences(&config, &mut state);
+                persist_board_preferences(&config, &mut state, save_blocked);
                 board_prefs_dirty = false;
             }
             continue;
@@ -176,14 +194,18 @@ where
                     board_prefs_dirty = true;
                 }
                 if board_prefs_dirty && key.kind != KeyEventKind::Repeat {
-                    persist_board_preferences(&config, &mut state);
+                    persist_board_preferences(&config, &mut state, save_blocked);
                     board_prefs_dirty = false;
                 }
                 continue;
             }
+            if key.code == KeyCode::Tab {
+                state.toggle_pane();
+                continue;
+            }
             if is_close_key(&key) {
                 if board_prefs_dirty {
-                    persist_board_preferences(&config, &mut state);
+                    persist_board_preferences(&config, &mut state, save_blocked);
                     board_prefs_dirty = false;
                 }
                 break;
@@ -192,7 +214,7 @@ where
         }
         if is_cancel_key(&key) {
             if board_prefs_dirty {
-                persist_board_preferences(&config, &mut state);
+                persist_board_preferences(&config, &mut state, save_blocked);
             }
             cancel.store(true, Ordering::SeqCst);
             state.board_control().release();
@@ -215,13 +237,13 @@ where
                 board_prefs_dirty = true;
             }
             if board_prefs_dirty && key.kind != KeyEventKind::Repeat {
-                persist_board_preferences(&config, &mut state);
+                persist_board_preferences(&config, &mut state, save_blocked);
                 board_prefs_dirty = false;
             }
         }
     }
     if board_prefs_dirty {
-        persist_board_preferences(&config, &mut state);
+        persist_board_preferences(&config, &mut state, save_blocked);
     }
     outcome.unwrap_or(Ok(()))
 }
@@ -238,7 +260,17 @@ pub(crate) fn update_board_preferences(config: &mut TuiConfig, state: &Operation
     true
 }
 
-pub(crate) fn persist_board_preferences(config: &TuiConfig, state: &mut OperationState) {
+pub(crate) fn persist_board_preferences(
+    config: &TuiConfig,
+    state: &mut OperationState,
+    save_blocked: bool,
+) {
+    if save_blocked {
+        state.apply_log(
+            "error: cannot save preferences: existing TUI preferences file was left unchanged after a load warning",
+        );
+        return;
+    }
     if let Err(error) = config.save() {
         state.apply_log(&format!("error: cannot save preferences: {error:#}"));
     }
