@@ -23,10 +23,10 @@ use crate::theta::validate_theta;
 
 use super::wire::{
     error_frame, outcome_summary, parse_request, success_frame, Ack, EnvelopeError, HelloParams,
-    Outcome, ProbeReply, RequestFrame, SubmitParams, WireJob, WorkParams, WorkReply,
-    ERROR_FINGERPRINT_MISMATCH, ERROR_HANDSHAKE_REQUIRED, ERROR_INVALID_JSON,
-    ERROR_INVALID_REQUEST, ERROR_INVALID_STATE, ERROR_PLATFORM_MISMATCH, ERROR_UNSUPPORTED_VERSION,
-    METHOD_HELLO, METHOD_PROBE, METHOD_SUBMIT, METHOD_WORK,
+    Outcome, ProbeReply, RequestFrame, SubmitParams, WireJob, WorkParams, WorkReply, COMMAND_HELLO,
+    COMMAND_PROBE, COMMAND_SUBMIT, COMMAND_WORK, ERROR_FINGERPRINT_MISMATCH,
+    ERROR_HANDSHAKE_REQUIRED, ERROR_INVALID_JSON, ERROR_INVALID_REQUEST, ERROR_INVALID_STATE,
+    ERROR_PLATFORM_MISMATCH, ERROR_UNSUPPORTED_VERSION,
 };
 use super::{
     compute_engines_fingerprint, ServerConfig, ServerStats, CONNECT_VERSION, MAX_RESERVE,
@@ -170,9 +170,9 @@ impl RequestError {
     }
 }
 
-fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, RequestError> {
-    serde_json::from_value(params)
-        .map_err(|error| RequestError::invalid_request(format!("invalid params: {error}")))
+fn parse_data<T: DeserializeOwned>(data: Value) -> Result<T, RequestError> {
+    serde_json::from_value(data)
+        .map_err(|error| RequestError::invalid_request(format!("invalid data: {error}")))
 }
 
 fn normalize_listen_address(address: &str) -> String {
@@ -732,36 +732,36 @@ impl ServerInner {
     }
 
     fn handle_request(&self, conn_id: u64, request: RequestFrame) -> Value {
-        let result: Result<Value, RequestError> = match request.method.as_str() {
-            METHOD_PROBE => self
+        let result: Result<Value, RequestError> = match request.command.as_str() {
+            COMMAND_PROBE => self
                 .handle_probe()
                 .map(|reply| serde_json::to_value(reply).expect("probe reply serializes")),
-            METHOD_HELLO => {
-                let params = match parse_params::<HelloParams>(request.params) {
-                    Ok(params) => params,
+            COMMAND_HELLO => {
+                let data = match parse_data::<HelloParams>(request.data) {
+                    Ok(data) => data,
                     Err(error) => return error_frame(error.code, &error.message),
                 };
-                self.handle_hello(conn_id, params)
+                self.handle_hello(conn_id, data)
                     .map(|reply| serde_json::to_value(reply).expect("hello reply serializes"))
             }
-            METHOD_WORK => {
-                let params = match parse_params::<WorkParams>(request.params) {
-                    Ok(params) => params,
+            COMMAND_WORK => {
+                let data = match parse_data::<WorkParams>(request.data) {
+                    Ok(data) => data,
                     Err(error) => return error_frame(error.code, &error.message),
                 };
-                self.handle_work(conn_id, params)
+                self.handle_work(conn_id, data)
                     .map(|reply| serde_json::to_value(reply).expect("work reply serializes"))
             }
-            METHOD_SUBMIT => {
-                let params = match parse_params::<SubmitParams>(request.params) {
-                    Ok(params) => params,
+            COMMAND_SUBMIT => {
+                let data = match parse_data::<SubmitParams>(request.data) {
+                    Ok(data) => data,
                     Err(error) => return error_frame(error.code, &error.message),
                 };
-                self.handle_submit(conn_id, params)
+                self.handle_submit(conn_id, data)
                     .map(|reply| serde_json::to_value(reply).expect("submit reply serializes"))
             }
             other => Err(RequestError::invalid_request(format!(
-                "unknown method: {other}"
+                "unknown command: {other}"
             ))),
         };
         match result {

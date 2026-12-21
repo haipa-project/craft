@@ -9,9 +9,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 24;
 
-pub const METHOD_HANDSHAKE: &str = "handshake";
-pub const METHOD_CONFIGURE: &str = "configure";
-pub const METHOD_MOVE: &str = "move";
+pub const COMMAND_HANDSHAKE: &str = "handshake";
+pub const COMMAND_CONFIGURE: &str = "configure";
+pub const COMMAND_MOVE: &str = "move";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ClientInfo {

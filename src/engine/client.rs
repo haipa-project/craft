@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::platform::Platform;
 use crate::protocol::{
     ClientInfo, ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move,
-    MoveParams, MoveResult, PlatformInfo, ResponseError, METHOD_CONFIGURE, METHOD_HANDSHAKE,
-    METHOD_MOVE, PROTOCOL_NAME, PROTOCOL_VERSION,
+    MoveParams, MoveResult, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE,
+    COMMAND_MOVE, PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use crate::theta::validate_theta;
 
@@ -72,7 +72,7 @@ impl EngineClient {
             },
         };
         let result: HandshakeResult = client.call(
-            METHOD_HANDSHAKE,
+            COMMAND_HANDSHAKE,
             &HandshakeParams {
                 protocol: PROTOCOL_NAME.to_string(),
                 version: PROTOCOL_VERSION,
@@ -125,7 +125,7 @@ impl EngineClient {
         let info = self.platform_info(params.platform)?;
         validate_theta(&params.theta, info.theta_dim)?;
         params.options.validate().map_err(anyhow::Error::msg)?;
-        let _: ConfigureResult = self.call(METHOD_CONFIGURE, params)?;
+        let _: ConfigureResult = self.call(COMMAND_CONFIGURE, params)?;
         Ok(())
     }
 
@@ -137,12 +137,12 @@ impl EngineClient {
                 params.board.len()
             );
         }
-        let result: MoveResult = self.call(METHOD_MOVE, params)?;
+        let result: MoveResult = self.call(COMMAND_MOVE, params)?;
         Ok(result.movement)
     }
 
-    fn call<T: DeserializeOwned>(&mut self, method: &str, params: &impl Serialize) -> Result<T> {
-        let frame = serde_json::json!({"method": method, "params": params});
+    fn call<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
+        let frame = serde_json::json!({"command": command, "data": data});
         let line = serde_json::to_string(&frame).context("cannot encode engine request")?;
         {
             let stdin = self.stdin.as_mut().context("engine stdin is closed")?;
@@ -162,13 +162,13 @@ impl EngineClient {
         if read == 0 {
             let status = self.child.try_wait().ok().flatten();
             match status {
-                Some(status) => bail!("engine service closed stdout before answering {method}; engine exited with {status}"),
-                None => bail!("engine service closed stdout before answering {method}"),
+                Some(status) => bail!("engine service closed stdout before answering {command}; engine exited with {status}"),
+                None => bail!("engine service closed stdout before answering {command}"),
             }
         }
         let frame: Value = serde_json::from_str(response.trim_end()).with_context(|| {
             format!(
-                "engine sent invalid JSON while answering {method}: {}",
+                "engine sent invalid JSON while answering {command}: {}",
                 response.trim_end()
             )
         })?;
@@ -177,12 +177,12 @@ impl EngineClient {
                 serde_json::from_value(error.clone()).context("invalid engine error frame")?;
             bail!("engine error [{}]: {}", error.code, error.message);
         }
-        let result = frame
-            .get("result")
+        let data = frame
+            .get("data")
             .cloned()
-            .context("engine response has no result")?;
-        serde_json::from_value(result)
-            .with_context(|| format!("invalid result for engine method {method}"))
+            .context("engine response has no data")?;
+        serde_json::from_value(data)
+            .with_context(|| format!("invalid data for engine command {command}"))
     }
 }
 

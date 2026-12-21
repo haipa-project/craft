@@ -7,7 +7,7 @@ This document defines every wire contract used by `haipa-craft`. Both protocols 
 Engine protocol: name `haipa-engine`, version `1`.
 Connect protocol: name `haipa-connect`, version `1`.
 
-The protocol name and version are exchanged in the handshake. A peer accepts only an exact name and version match. Adding optional request or result fields is backward compatible inside a version when the receiver treats them as optional. Removing a field, changing a field's meaning or type, changing limits, coordinate conventions, or ordering guarantees requires a version bump. Both peers reject mismatches before doing any work and report the expected and received versions in the error message.
+The protocol name and version are exchanged in the handshake. A peer accepts only an exact name and version match. Adding optional request or response fields is backward compatible inside a version when the receiver treats them as optional. Removing a field, changing a field's meaning or type, changing limits, coordinate conventions, or ordering guarantees requires a version bump. Both peers reject mismatches before doing any work and report the expected and received versions in the error message.
 
 ## Engine protocol (`haipa-engine` v1)
 
@@ -16,22 +16,22 @@ The protocol name and version are exchanged in the handshake. A peer accepts onl
 Envelope:
 
 ```json
-{"method": "handshake", "params": {}}
-{"result": {}}
+{"command": "handshake", "data": {}}
+{"data": {}}
 {"error": {"code": "invalid_request", "message": "..."}}
 ```
 
-Every request carries `method` and `params`. Responses contain exactly one of `result` and `error`. Since one connection serves one request at a time in order, responses carry no request identifier. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `not_configured`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
+Every request carries `command` and `data`. Responses contain exactly one of `data` and `error`. Since one connection serves one request at a time in order, responses carry no request identifier. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `not_configured`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
 
 ### `handshake`
 
-Request params:
+Request data:
 
 ```json
 {"protocol": "haipa-engine", "version": 1, "client": {"name": "haipa-craft", "version": "0.1.0"}}
 ```
 
-Result:
+Response data:
 
 ```json
 {
@@ -63,13 +63,13 @@ Result:
 
 `platforms` always contains `toj`, `botris`, and `io` in that order. `default_theta` is the platform's production theta and determines `theta_dim`. `visible_height` is the number of rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits the search preview to the game's fair preview count; it is `5` for `io` and `null` for `toj` and `botris`, where the preview is `min(maxdepth, queue length)`.
 
-The handshake must be the first request. A successful handshake can happen only once per process. Every other method before a successful handshake returns `handshake_required`.
+The handshake must be the first request. A successful handshake can happen only once per process. Every other command before a successful handshake returns `handshake_required`.
 
 ### `configure`
 
 A connection serves one engine seat configured for one match: production theta, search overrides, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. To run two seats, open two connections.
 
-Request params:
+Request data:
 
 ```json
 {
@@ -86,7 +86,7 @@ Request params:
 }
 ```
 
-`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. Result:
+`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. Response data:
 
 ```json
 {}
@@ -96,7 +96,7 @@ The service prepares an engine seat, applies theta, sets the search overrides, a
 
 ### `move`
 
-Request params:
+Request data:
 
 ```json
 {
@@ -134,7 +134,7 @@ Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is
 
 `b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are bytes 0..=255. `multiplier` is the production rules multiplier.
 
-Result:
+Response data:
 
 ```json
 {"move": {"piece": "T", "hold": false, "cells": [[4, 0], [5, 0], [6, 0], [5, 1]], "spin": "none"}}
@@ -156,12 +156,12 @@ The process reads stdin until EOF, answers one frame per line, flushes every res
 
 `haipa-craft tune --listen` and `haipa-craft compare --listen` start a host. `haipa-craft connect <address>` starts a helper. The host and helper communicate over TCP using newline-delimited JSON with the same request/response envelope as the engine protocol. The host protocol version is `1`; it replaces the retired Go `net/rpc` protocol and is intentionally not wire-compatible with it.
 
-Methods:
+Commands:
 
-- `probe` with params `{}` returns `{"version": 1, "platform": "toj", "fingerprint": "0123456789abcdef", "stopped": false}`. It may be called before `hello` and while the host is stopping.
-- `hello` with params `{"version": 1, "workers": N, "platform": "toj", "fingerprint": "..."}` returns the same shape as `probe`. The host requires `version == 1`, `workers` in 1..=256, the host's platform, and the host's fingerprint. A mismatch is a protocol error and the helper treats it as fatal. A successful `hello` registers the connection as a worker session.
-- `work` with params `{"count": N}` returns `{"stop": false, "wait": false, "jobs": []}`. If the host is closing, `stop` is true and `jobs` is empty. If fewer than `count` matches are queued, the host returns what is available with `wait` true when none were available and false otherwise. Each job is `{"id": u64, "platform": "toj", "theta_first": [..], "theta_second": [..], "seed_first": u64, "seed_second": u64, "options": MatchOptions}` plus an optional `"label"` string used only for display and optional `"engine_first"`/`"engine_second"` fields set to `"secondary"` when that seat uses the secondary engine binary; omitted fields mean `"primary"`. Dispatched jobs are owned by the connection until submitted or until it disconnects.
-- `submit` with params `{"outcome": {"id": u64, "local": false, "result": MatchResult | null, "error": string | null}}` returns `{"stop": bool}`. Exactly one of `result` and `error` is non-null. Outcomes for jobs the host no longer tracks are ignored. `local` is informational and always false from helpers.
+- `probe` with data `{}` returns `{"version": 1, "platform": "toj", "fingerprint": "0123456789abcdef", "stopped": false}`. It may be called before `hello` and while the host is stopping.
+- `hello` with data `{"version": 1, "workers": N, "platform": "toj", "fingerprint": "..."}` returns the same shape as `probe`. The host requires `version == 1`, `workers` in 1..=256, the host's platform, and the host's fingerprint. A mismatch is a protocol error and the helper treats it as fatal. A successful `hello` registers the connection as a worker session.
+- `work` with data `{"count": N}` returns `{"stop": false, "wait": false, "jobs": []}`. If the host is closing, `stop` is true and `jobs` is empty. If fewer than `count` matches are queued, the host returns what is available with `wait` true when none were available and false otherwise. Each job is `{"id": u64, "platform": "toj", "theta_first": [..], "theta_second": [..], "seed_first": u64, "seed_second": u64, "options": MatchOptions}` plus an optional `"label"` string used only for display and optional `"engine_first"`/`"engine_second"` fields set to `"secondary"` when that seat uses the secondary engine binary; omitted fields mean `"primary"`. Dispatched jobs are owned by the connection until submitted or until it disconnects.
+- `submit` with data `{"outcome": {"id": u64, "local": false, "result": MatchResult | null, "error": string | null}}` returns `{"stop": bool}`. Exactly one of `result` and `error` is non-null. Outcomes for jobs the host no longer tracks are ignored. `local` is informational and always false from helpers.
 
 `MatchOptions` is the JSON form of the Rust match options: `moves`, `budget`, `maxdepth` (with defaults 3600, 100, 6) and optional per-seat overrides `budget_first`, `budget_second`, `maxdepth_first`, `maxdepth_second`, `sigma_first`, `sigma_second`, `peak_first`, `peak_second`, `halt_first`, `halt_second`, `tt_bits_first`, `tt_bits_second`; absent or null optional values mean the platform engine default. `MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`.
 

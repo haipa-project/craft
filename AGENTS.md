@@ -11,7 +11,7 @@ The Tetris engine and its move search/eval stay in the sibling `haipa` C++ repos
 ```
 src/platform.rs    toj | botris | io enum shared by everything
 src/theta.rs       little-endian f64 theta IO, defaults/zero/file resolution, atomic writes
-src/protocol.rs    haipa-engine v1 request/result types and validation
+src/protocol.rs    haipa-engine v1 request/response types and validation
 src/engine/        stdio engine process client, handshake/version check, configure/move calls, probe
 src/rules/         Rust-owned game rules and mechanics
   board.rs         10x24 colored board, placement, line clears, garbage rise

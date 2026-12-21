@@ -10,10 +10,10 @@ use crate::game::{score_result, MatchJob, MatchResult};
 use crate::platform::Platform;
 use crate::protocol::ResponseError;
 
-pub const METHOD_PROBE: &str = "probe";
-pub const METHOD_HELLO: &str = "hello";
-pub const METHOD_WORK: &str = "work";
-pub const METHOD_SUBMIT: &str = "submit";
+pub const COMMAND_PROBE: &str = "probe";
+pub const COMMAND_HELLO: &str = "hello";
+pub const COMMAND_WORK: &str = "work";
+pub const COMMAND_SUBMIT: &str = "submit";
 
 pub const ERROR_INVALID_JSON: &str = "invalid_json";
 pub const ERROR_INVALID_REQUEST: &str = "invalid_request";
@@ -184,10 +184,10 @@ impl RpcClient {
 
     pub fn call<T: DeserializeOwned>(
         &mut self,
-        method: &str,
-        params: &impl Serialize,
+        command: &str,
+        data: &impl Serialize,
     ) -> Result<T, RpcError> {
-        let frame = serde_json::json!({"method": method, "params": params});
+        let frame = serde_json::json!({"command": command, "data": data});
         let line = serde_json::to_string(&frame)
             .map_err(|error| RpcError::Protocol(format!("cannot encode host request: {error}")))?;
         self.writer
@@ -218,19 +218,19 @@ impl RpcClient {
                 message: error.message,
             });
         }
-        let result = frame
-            .get("result")
+        let data = frame
+            .get("data")
             .cloned()
-            .ok_or_else(|| RpcError::Protocol("host response has no result".to_string()))?;
-        serde_json::from_value(result).map_err(|error| {
-            RpcError::Protocol(format!("invalid result for host method {method}: {error}"))
+            .ok_or_else(|| RpcError::Protocol("host response has no data".to_string()))?;
+        serde_json::from_value(data).map_err(|error| {
+            RpcError::Protocol(format!("invalid data for host command {command}: {error}"))
         })
     }
 }
 
 pub struct RequestFrame {
-    pub method: String,
-    pub params: Value,
+    pub command: String,
+    pub data: Value,
 }
 
 #[derive(Debug)]
@@ -247,24 +247,24 @@ pub fn parse_request(line: &str) -> Result<RequestFrame, EnvelopeError> {
         .ok_or_else(|| EnvelopeError::InvalidRequest {
             message: "request must be a JSON object".to_string(),
         })?;
-    let method = object
-        .get("method")
+    let command = object
+        .get("command")
         .and_then(Value::as_str)
         .ok_or_else(|| EnvelopeError::InvalidRequest {
-            message: "request has no method".to_string(),
+            message: "request has no command".to_string(),
         })?;
-    let params = object
-        .get("params")
+    let data = object
+        .get("data")
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     Ok(RequestFrame {
-        method: method.to_string(),
-        params,
+        command: command.to_string(),
+        data,
     })
 }
 
-pub fn success_frame(result: &impl Serialize) -> Value {
-    serde_json::json!({"result": result})
+pub fn success_frame(data: &impl Serialize) -> Value {
+    serde_json::json!({"data": data})
 }
 
 pub fn error_frame(code: &str, message: &str) -> Value {
@@ -455,21 +455,21 @@ mod tests {
 
     #[test]
     fn request_parsing_handles_envelopes_and_errors() {
-        let frame = parse_request(r#"{"method":"probe","params":{},"extra":1}"#).unwrap();
-        assert_eq!(frame.method, "probe");
-        assert_eq!(frame.params, serde_json::json!({}));
+        let frame = parse_request(r#"{"command":"probe","data":{},"extra":1}"#).unwrap();
+        assert_eq!(frame.command, "probe");
+        assert_eq!(frame.data, serde_json::json!({}));
         match parse_request("not json") {
             Err(EnvelopeError::InvalidJson(message)) => assert!(!message.is_empty()),
             _ => panic!("invalid JSON accepted"),
         }
-        match parse_request(r#"{"params":{}}"#) {
+        match parse_request(r#"{"data":{}}"#) {
             Err(EnvelopeError::InvalidRequest { message }) => {
-                assert!(message.contains("method"));
+                assert!(message.contains("command"));
             }
-            _ => panic!("missing method accepted"),
+            _ => panic!("missing command accepted"),
         }
         let success = success_frame(&Ack { stop: false });
-        assert_eq!(success, serde_json::json!({"result": {"stop": false}}));
+        assert_eq!(success, serde_json::json!({"data": {"stop": false}}));
         let error = error_frame(ERROR_INVALID_JSON, "bad");
         assert_eq!(error["error"]["code"], "invalid_json");
         assert_eq!(error["error"]["message"], "bad");
@@ -487,9 +487,9 @@ mod tests {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
-            assert_eq!(request["method"], "probe");
+            assert_eq!(request["command"], "probe");
             assert!(request.get("id").is_none());
-            let response = serde_json::json!({"result": {"version": 1, "platform": "toj", "fingerprint": "abc", "stopped": false}});
+            let response = serde_json::json!({"data": {"version": 1, "platform": "toj", "fingerprint": "abc", "stopped": false}});
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
                 .unwrap();
@@ -498,7 +498,7 @@ mod tests {
             line.clear();
             reader.read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
-            assert_eq!(request["method"], "hello");
+            assert_eq!(request["command"], "hello");
             let response =
                 serde_json::json!({"error": {"code": "fingerprint_mismatch", "message": "nope"}});
             writer
@@ -509,11 +509,11 @@ mod tests {
         });
         let stream = TcpStream::connect(addr).unwrap();
         let mut client = RpcClient::new(stream).unwrap();
-        let reply: ProbeReply = client.call(METHOD_PROBE, &EmptyParams {}).unwrap();
+        let reply: ProbeReply = client.call(COMMAND_PROBE, &EmptyParams {}).unwrap();
         assert_eq!(reply.version, 1);
         assert_eq!(reply.platform, Platform::Toj);
         let error = client
-            .call::<Ack>(METHOD_HELLO, &EmptyParams {})
+            .call::<Ack>(COMMAND_HELLO, &EmptyParams {})
             .unwrap_err();
         match error {
             RpcError::Remote { code, message } => {

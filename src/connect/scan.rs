@@ -10,7 +10,7 @@ use anyhow::{bail, Context, Result};
 use crate::game::EngineBinaries;
 use crate::platform::Platform;
 
-use super::wire::{EmptyParams, ProbeReply, RpcClient, METHOD_PROBE};
+use super::wire::{EmptyParams, ProbeReply, RpcClient, COMMAND_PROBE};
 use super::{compute_engines_fingerprint, DiscoveredHost, CONNECT_VERSION};
 
 const SCAN_TIMEOUT: Duration = Duration::from_millis(300);
@@ -129,7 +129,7 @@ fn probe_host(addr: SocketAddr, timeout: Duration) -> Option<ProbeReply> {
     stream.set_write_timeout(Some(timeout)).ok()?;
     let _ = stream.set_nodelay(true);
     let mut rpc = RpcClient::new(stream).ok()?;
-    rpc.call(METHOD_PROBE, &EmptyParams {}).ok()
+    rpc.call(COMMAND_PROBE, &EmptyParams {}).ok()
 }
 
 fn probe_addrs(
@@ -331,14 +331,14 @@ mod tests {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let request: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
-            assert_eq!(request["method"], "probe");
+            assert_eq!(request["command"], "probe");
             let reply = ProbeReply {
                 version: CONNECT_VERSION,
                 platform: Platform::Io,
                 fingerprint: "abc".to_string(),
                 stopped: false,
             };
-            let response = serde_json::json!({"result": reply});
+            let response = serde_json::json!({"data": reply});
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
                 .unwrap();

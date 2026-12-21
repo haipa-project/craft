@@ -15,7 +15,7 @@ use crate::progress::{Metric, Reporter, Snapshot};
 
 use super::wire::{
     Ack, EmptyParams, HelloParams, Outcome, ProbeReply, RpcClient, RpcError, SubmitParams, WireJob,
-    WorkParams, WorkReply, METHOD_HELLO, METHOD_PROBE, METHOD_SUBMIT, METHOD_WORK,
+    WorkParams, WorkReply, COMMAND_HELLO, COMMAND_PROBE, COMMAND_SUBMIT, COMMAND_WORK,
 };
 use super::{compute_engines_fingerprint, ClientConfig, CONNECT_VERSION, MAX_RESERVE, MAX_WORKERS};
 
@@ -478,7 +478,7 @@ fn establish_session(
         .map_err(|error| EstablishError::Retry(error.to_string()))?;
     let mut rpc =
         RpcClient::new(stream).map_err(|error| EstablishError::Retry(error.to_string()))?;
-    let probe: ProbeReply = match rpc.call(METHOD_PROBE, &EmptyParams {}) {
+    let probe: ProbeReply = match rpc.call(COMMAND_PROBE, &EmptyParams {}) {
         Ok(reply) => reply,
         Err(RpcError::Remote { code, message }) => {
             return Err(EstablishError::Fatal(anyhow!(
@@ -543,7 +543,7 @@ fn establish_session(
             platform: probe.platform,
             fingerprint: local_fingerprint.clone(),
         };
-        let reply: ProbeReply = match rpc.call(METHOD_HELLO, &hello) {
+        let reply: ProbeReply = match rpc.call(COMMAND_HELLO, &hello) {
             Ok(reply) => reply,
             Err(RpcError::Remote { code, message }) => {
                 return Err(EstablishError::Fatal(anyhow!(
@@ -698,7 +698,7 @@ fn worker_loop(
             return Ok(());
         }
         if buffer.is_empty() {
-            let reply: WorkReply = rpc.call(METHOD_WORK, &WorkParams { count: capacity })?;
+            let reply: WorkReply = rpc.call(COMMAND_WORK, &WorkParams { count: capacity })?;
             if shared.cancel_requested() {
                 return Ok(());
             }
@@ -739,7 +739,7 @@ fn worker_loop(
                     error: None,
                 };
                 let submitted = rpc.call(
-                    METHOD_SUBMIT,
+                    COMMAND_SUBMIT,
                     &SubmitParams {
                         outcome: reported.to_wire(),
                     },
@@ -780,7 +780,7 @@ fn worker_loop(
                     error: Some(error.to_string()),
                 };
                 let submitted = rpc.call(
-                    METHOD_SUBMIT,
+                    COMMAND_SUBMIT,
                     &SubmitParams {
                         outcome: reported.to_wire(),
                     },
@@ -890,7 +890,7 @@ fn watchdog_thread(shared: Arc<SessionShared>, state: Arc<ClientState>, address:
             }
             thread::sleep((deadline - now).min(POLL_SLICE));
         }
-        match rpc.call::<ProbeReply>(METHOD_PROBE, &EmptyParams {}) {
+        match rpc.call::<ProbeReply>(COMMAND_PROBE, &EmptyParams {}) {
             Ok(reply) => {
                 if reply.version != CONNECT_VERSION {
                     let message = format!(
@@ -1091,9 +1091,9 @@ mod tests {
             use std::io::{BufRead, Write};
             reader.read_line(&mut line).unwrap();
             let request: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
-            assert_eq!(request["method"], "probe");
+            assert_eq!(request["command"], "probe");
             let response = serde_json::json!({
-                "result": {"version": CONNECT_VERSION + 1, "platform": "toj", "fingerprint": "x", "stopped": false}
+                "data": {"version": CONNECT_VERSION + 1, "platform": "toj", "fingerprint": "x", "stopped": false}
             });
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
