@@ -43,8 +43,10 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     let reporter = dummy_reporter();
     let cancel = Arc::new(AtomicBool::new(false));
     let engine = PathBuf::from("/engine");
+    let shared = SharedPrefs::default();
     let prefs = TunePrefs::default();
     let config = build_tuner_config(
+        &shared,
         &prefs,
         engine.clone(),
         &defaults,
@@ -72,9 +74,16 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     let dir = tempfile::tempdir().unwrap();
     let theta_path = dir.path().join("anchor.bin");
     crate::theta::write_theta(&theta_path, &[7.0, 8.0]).unwrap();
+    let shared = SharedPrefs {
+        platform: Platform::Io,
+        iters: Some(250),
+        serve: true,
+        listen: "127.0.0.1:5000".to_string(),
+        reserve: Some(3),
+        log: "run.log".to_string(),
+    };
     let tune = TunePrefs {
         threads: Some(4),
-        iters: Some(250),
         anchors: 3,
         matches_per_anchor: 2,
         promote_cap: Some(1),
@@ -83,13 +92,9 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         position_start: 0.5,
         state: "state.json".to_string(),
         anchor_output: "out.bin".to_string(),
-        platform: Platform::Io,
-        serve: true,
-        listen: "127.0.0.1:5000".to_string(),
-        reserve: Some(3),
-        log: "run.log".to_string(),
     };
     let config = build_tuner_config(
+        &shared,
         &tune,
         engine.clone(),
         &defaults,
@@ -115,6 +120,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         ..TunePrefs::default()
     };
     assert!(build_tuner_config(
+        &SharedPrefs::default(),
         &broken,
         engine.clone(),
         &defaults,
@@ -124,6 +130,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     .is_err());
     let compare = ComparePrefs::default();
     let config = build_compare_config(
+        &SharedPrefs::default(),
         &compare,
         engine.clone(),
         &defaults,
@@ -138,19 +145,22 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.match_options.iters, 100);
     assert_eq!(config.threads, 0);
     assert!(config.listen.is_none());
+    let shared = SharedPrefs {
+        platform: Platform::Botris,
+        iters: Some(300),
+        serve: true,
+        listen: "0.0.0.0:4400".to_string(),
+        reserve: Some(2),
+        log: String::new(),
+    };
     let compare = ComparePrefs {
         theta_first: "zero".to_string(),
         theta_second: theta_path.to_str().unwrap().to_string(),
         games: 64,
         seeds: "11,12".to_string(),
-        iters: Some(300),
-        platform: Platform::Botris,
-        serve: true,
-        listen: "0.0.0.0:4400".to_string(),
-        reserve: Some(2),
-        ..ComparePrefs::default()
     };
     let config = build_compare_config(
+        &shared,
         &compare,
         engine.clone(),
         &defaults,
@@ -171,7 +181,6 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         workers: Some(4),
         reserve: Some(2),
         retries: 3,
-        ..ConnectPrefs::default()
     };
     let config =
         build_client_config(&connect, engine.clone(), reporter.clone(), cancel.clone()).unwrap();
@@ -369,6 +378,32 @@ fn running_keys_toggle_board_and_panes() {
         crate::ui::operation::OperationPane::Logs
     );
     assert_eq!(
+        app.handle_running_key(&key(KeyCode::Char('s'))),
+        RunningControl::Continue
+    );
+    assert!(app.running.as_ref().unwrap().state.board_sync_enabled());
+    assert_eq!(
+        app.handle_running_key(&key(KeyCode::Right)),
+        RunningControl::Continue
+    );
+    assert_eq!(
+        app.running.as_ref().unwrap().state.board_rate_per_second(),
+        3.1
+    );
+    assert_eq!(
+        app.handle_running_key(&key(KeyCode::Left)),
+        RunningControl::Continue
+    );
+    assert_eq!(
+        app.running.as_ref().unwrap().state.board_rate_per_second(),
+        3.0
+    );
+    assert!(!app.config.board.visible);
+    assert!(app.config.board.sync);
+    assert_eq!(app.config.board.rate, 3.0);
+    assert!(app.board_prefs_dirty);
+    assert!(!app.running.as_ref().unwrap().state.board_sync_active());
+    assert_eq!(
         app.handle_running_key(&key(KeyCode::Esc)),
         RunningControl::ReturnSetup
     );
@@ -382,21 +417,40 @@ fn configured_pages_render_compare_and_connect_fields() {
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("Connect settings"), "{text}");
-    assert!(text.contains("address"), "{text}");
-    assert!(text.contains("workers"), "{text}");
-    assert!(text.contains("retries"), "{text}");
+    assert!(text.contains("Address"), "{text}");
+    assert!(text.contains("Workers"), "{text}");
+    assert!(text.contains("Helper reserve"), "{text}");
+    assert!(text.contains("Retries"), "{text}");
     assert!(text.contains("[2 Connect]"), "{text}");
     app.switch_page(Page::Compare);
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("Compare settings"), "{text}");
-    assert!(text.contains("theta 1"), "{text}");
-    assert!(text.contains("theta 2"), "{text}");
-    assert!(text.contains("games"), "{text}");
-    assert!(text.contains("seeds"), "{text}");
+    assert!(text.contains("Theta 1"), "{text}");
+    assert!(text.contains("Theta 2"), "{text}");
+    assert!(text.contains("Games"), "{text}");
+    assert!(text.contains("Seeds"), "{text}");
     assert!(text.contains("[3 Compare]"), "{text}");
+    app.switch_page(Page::Shared);
+    let buffer = render_buffer(100, 30, &mut app);
+    let text = buffer_text(&buffer);
+    assert!(text.contains("Shared settings"), "{text}");
+    assert!(text.contains("Engines directory"), "{text}");
+    assert!(text.contains("Engine"), "{text}");
+    assert!(text.contains("Iterations"), "{text}");
+    assert!(text.contains("Platform"), "{text}");
+    assert!(text.contains("Host reserve"), "{text}");
+    assert!(text.contains("Log file"), "{text}");
+    assert!(text.contains("[4 Shared]"), "{text}");
+    app.switch_page(Page::Tune);
+    let buffer = render_buffer(100, 30, &mut app);
+    let text = buffer_text(&buffer);
+    assert!(text.contains("Tune settings"), "{text}");
+    assert!(text.contains("Threads"), "{text}");
+    assert!(text.contains("Matches per anchor"), "{text}");
+    assert!(text.contains("[1 Tune]"), "{text}");
     app.switch_page(Page::Connect);
-    app.focus = 2;
+    app.focus = 0;
     app.handle_setup_key(&key(KeyCode::Enter));
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);

@@ -23,12 +23,12 @@ use crate::game::runner::default_threads;
 use crate::game::{MatchOptions, DEFAULT_ITERS};
 use crate::live::MatchSnapshot;
 use crate::platform::Platform;
-use crate::progress::{Reporter, Snapshot};
+use crate::progress::{BoardControl, Reporter, Snapshot};
 use crate::theta::{resolve_theta, validate_theta};
 use crate::tuner::{self, TunerConfig};
 use crate::ui::config::{
-    parse_seeds, validate_host_port, ComparePrefs, ConnectPrefs, Page, TuiConfig, TunePrefs,
-    DEFAULT_ENGINES_DIR,
+    parse_seeds, validate_host_port, ComparePrefs, ConnectPrefs, Page, SharedPrefs, TuiConfig,
+    TunePrefs, DEFAULT_ENGINES_DIR,
 };
 use crate::ui::operation::{render_operation, OperationState};
 use crate::ui::runner::{self, UiMessage};
@@ -40,13 +40,27 @@ const LABEL_WIDTH: usize = 20;
 
 pub fn run(cli_engine: Option<PathBuf>) -> Result<()> {
     let mut terminal = ratatui::try_init().context("cannot initialize terminal")?;
-    let result = run_dashboard(&mut terminal, cli_engine);
+    let result = set_alternate_scroll(false)
+        .context("cannot disable terminal mouse wheel scrolling")
+        .and_then(|()| run_dashboard(&mut terminal, cli_engine));
+    let _ = set_alternate_scroll(true);
     let restore = ratatui::try_restore();
     match (result, restore) {
         (Err(error), _) => Err(error),
         (Ok(()), Err(error)) => Err(error).context("cannot restore terminal"),
         (Ok(()), Ok(())) => Ok(()),
     }
+}
+
+fn set_alternate_scroll(enabled: bool) -> std::io::Result<()> {
+    let sequence: &[u8] = if enabled {
+        b"\x1b[?1007h"
+    } else {
+        b"\x1b[?1007l"
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(sequence)?;
+    stdout.flush()
 }
 
 fn run_dashboard(terminal: &mut DefaultTerminal, cli_engine: Option<PathBuf>) -> Result<()> {
@@ -58,23 +72,55 @@ fn run_dashboard(terminal: &mut DefaultTerminal, cli_engine: Option<PathBuf>) ->
         ),
     };
     let mut app = Dashboard::new(config, load_warning, cli_engine);
+    let mut redraw = true;
     loop {
+        let mut changed = false;
         if app.running.is_some() {
-            app.poll_running();
+            changed |= app.poll_running();
+            if let Some(running) = app.running.as_mut() {
+                if running.state.prepare_frame() {
+                    changed = true;
+                }
+            }
         }
-        terminal
-            .draw(|frame| render_dashboard(frame, frame.area(), &mut app))
-            .context("cannot draw dashboard")?;
-        if !event::poll(TICK).context("cannot poll terminal events")? {
+        if redraw || changed {
+            terminal
+                .draw(|frame| render_dashboard(frame, frame.area(), &mut app))
+                .context("cannot draw dashboard")?;
+            if let Some(running) = app.running.as_mut() {
+                running.state.finish_frame();
+            }
+            redraw = false;
+        }
+        if app.board_prefs_dirty && app.running.as_ref().is_some_and(|running| running.finished) {
+            app.persist_board_preferences();
+        }
+        let timeout = app
+            .running
+            .as_ref()
+            .map(|running| runner::operation_poll_timeout(&running.state, !running.finished))
+            .unwrap_or(TICK);
+        if !event::poll(timeout).context("cannot poll terminal events")? {
+            if app.board_prefs_dirty {
+                app.persist_board_preferences();
+            }
             continue;
         }
         let event = event::read().context("cannot read terminal event")?;
+        redraw = true;
         let Event::Key(key) = event else {
             continue;
         };
         if app.running.is_some() {
             app.poll_running();
-            match app.handle_running_key(&key) {
+            let control = app.handle_running_key(&key);
+            if app.board_prefs_dirty
+                && (key.kind != KeyEventKind::Repeat
+                    || !matches!(control, RunningControl::Continue))
+            {
+                app.persist_board_preferences();
+            }
+            match control {
                 RunningControl::Continue => {}
                 RunningControl::ReturnSetup => {}
                 RunningControl::ExitDashboard => break,
@@ -93,18 +139,35 @@ fn run_dashboard(terminal: &mut DefaultTerminal, cli_engine: Option<PathBuf>) ->
 
 fn page_title(page: Page) -> &'static str {
     match page {
+        Page::Shared => "Shared",
         Page::Tune => "Tune",
         Page::Compare => "Compare",
         Page::Connect => "Connect",
     }
 }
 
-fn page_index(page: Page) -> usize {
+fn page_description(page: Page) -> &'static str {
     match page {
-        Page::Tune => 0,
-        Page::Connect => 1,
-        Page::Compare => 2,
+        Page::Shared => {
+            "Configure settings shared by the operation tabs: engine binary, platform, search iterations, hosting and logging."
+        }
+        Page::Tune => {
+            "Optimize theta parameters with CMA-ES against an anchor pool; checkpoints after every match so a run resumes from the state file."
+        }
+        Page::Connect => {
+            "Join a Tune or Compare host as a worker helper and run matches from the selected engine."
+        }
+        Page::Compare => {
+            "Pit two theta files through duel and seed-matched seat games, pooled z statistics and an adoption bar."
+        }
     }
+}
+
+fn page_index(page: Page) -> usize {
+    Page::ALL
+        .iter()
+        .position(|candidate| *candidate == page)
+        .unwrap_or(0)
 }
 
 fn page_at(index: usize) -> Page {
@@ -150,215 +213,173 @@ const fn field(
 
 const ENGINES_DIR_FIELD: FieldDef = field(
     "engines_dir",
-    "engines directory",
+    "Engines directory",
     FieldKind::Text,
     "Directory containing engine binaries. Relative paths resolve against the current working directory; executable files are listed by the engine selector.",
 );
 
 const ENGINE_FIELD: FieldDef = field(
     "engine",
-    "engine",
+    "Engine",
     FieldKind::Engine,
     "Selected stdio engine binary from the engines directory. Left/Right, Enter or Space cycles through executable files; an explicit --engine flag overrides this selector for the current TUI session.",
 );
 
-const TUNE_FIELDS: &[FieldDef] = &[
+const SHARED_FIELDS: &[FieldDef] = &[
     ENGINES_DIR_FIELD,
     ENGINE_FIELD,
     field(
-        "threads",
-        "threads",
-        FieldKind::OptionalInteger,
-        "Worker threads for local matches. Empty or 0 uses CPU count - 1.",
+        "platform",
+        "Platform",
+        FieldKind::Platform,
+        "Game platform for Tune and Compare: toj, botris, or io. Left/Right cycles.",
     ),
     field(
         "iters",
-        "iters",
+        "Iterations",
         FieldKind::OptionalInteger,
-        "Search iterations per move; beam width is iters + 1. Default 100. Higher is slower.",
+        "Search iterations per move; beam width is iterations + 1. Higher is slower.",
+    ),
+    field(
+        "serve",
+        "Serve",
+        FieldKind::Toggle,
+        "Allow connect helpers to join active Tune and Compare runs.",
+    ),
+    field(
+        "listen",
+        "Listen address",
+        FieldKind::Text,
+        "TCP address the host listens on, for example 127.0.0.1:4321. Used when Serve is Yes.",
+    ),
+    field(
+        "reserve",
+        "Host reserve",
+        FieldKind::OptionalInteger,
+        "Matches held for local workers while serving helpers. Empty uses the local worker count.",
+    ),
+    field(
+        "log",
+        "Log file",
+        FieldKind::Text,
+        "Optional file that receives run or helper log lines. Empty disables log output to a file.",
+    ),
+];
+
+const TUNE_FIELDS: &[FieldDef] = &[
+    field(
+        "threads",
+        "Threads",
+        FieldKind::OptionalInteger,
+        "Worker threads for local matches. Empty uses CPU count - 1.",
     ),
     field(
         "anchors",
-        "anchors",
+        "Anchors",
         FieldKind::Integer,
         "Maximum anchors kept in the anchor pool. Generation 1 starts with only the initial anchor.",
     ),
     field(
         "matches_per_anchor",
-        "matches per anchor",
+        "Matches per anchor",
         FieldKind::Integer,
         "Games each candidate plays against each anchor per generation; seats alternate.",
     ),
     field(
         "promote_cap",
-        "promote cap",
+        "Promote cap",
         FieldKind::OptionalInteger,
-        "Maximum candidates promoted into the anchor pool per generation. Empty or 0 means unlimited.",
+        "Maximum candidates promoted into the anchor pool per generation. 0 means unlimited.",
     ),
     field(
         "center",
-        "center theta",
+        "Center theta",
         FieldKind::Text,
         "Search center: defaults, zero, or a theta file. Candidates decode as center + scale * point.",
     ),
     field(
         "anchor",
-        "initial anchor",
+        "Initial anchor",
         FieldKind::Text,
         "Starting anchor theta for generation 1: defaults, zero, or a theta file.",
     ),
     field(
         "position_start",
-        "position start",
+        "Position start",
         FieldKind::Float,
         "Initial CMA-ES sigma (step size) in normalized coordinates. Default 0.3.",
     ),
     field(
         "state",
-        "state file",
+        "State file",
         FieldKind::Text,
         "State file rewritten atomically after every match and generation. Rerun the same command to resume.",
     ),
     field(
         "anchor_output",
-        "anchor output",
+        "Anchor output",
         FieldKind::Text,
         "Optional theta output file; the pool's top anchor is written after every generation.",
-    ),
-    field(
-        "platform",
-        "platform",
-        FieldKind::Platform,
-        "Game platform: toj, botris, or io. Left/Right cycles.",
-    ),
-    field(
-        "serve",
-        "serve",
-        FieldKind::Toggle,
-        "Allow connect helpers to join this run while it is active.",
-    ),
-    field(
-        "listen",
-        "listen address",
-        FieldKind::Text,
-        "TCP address the host listens on, for example 127.0.0.1:4321. Used when serve is yes.",
-    ),
-    field(
-        "reserve",
-        "reserve",
-        FieldKind::OptionalInteger,
-        "Matches held for local workers while serving helpers. Empty uses the worker count.",
-    ),
-    field(
-        "log",
-        "log file",
-        FieldKind::Text,
-        "Optional file that receives this run's log lines. Empty disables log output to a file.",
     ),
 ];
 
 const COMPARE_FIELDS: &[FieldDef] = &[
-    ENGINES_DIR_FIELD,
-    ENGINE_FIELD,
     field(
         "theta_first",
-        "theta 1",
+        "Theta 1",
         FieldKind::Text,
         "First theta: defaults, zero, or a theta binary file. It also seeds the seat self-match baseline.",
     ),
     field(
         "theta_second",
-        "theta 2",
+        "Theta 2",
         FieldKind::Text,
         "Second theta: defaults, zero, or a theta binary file.",
     ),
     field(
         "games",
-        "games",
+        "Games",
         FieldKind::Integer,
         "Games per seed. Each seed plays the duel and the matched seat self-match on the same seeds.",
     ),
     field(
         "seeds",
-        "seeds",
+        "Seeds",
         FieldKind::Text,
         "Comma-separated seed list, for example 1,2,3. Empty picks one random seed.",
-    ),
-    field(
-        "iters",
-        "iters",
-        FieldKind::OptionalInteger,
-        "Base search iterations per move. Default 100.",
-    ),
-    field(
-        "platform",
-        "platform",
-        FieldKind::Platform,
-        "Game platform: toj, botris, or io. Left/Right cycles.",
-    ),
-    field(
-        "serve",
-        "serve",
-        FieldKind::Toggle,
-        "Allow connect helpers to join this run while it is active.",
-    ),
-    field(
-        "listen",
-        "listen address",
-        FieldKind::Text,
-        "TCP address the host listens on, for example 127.0.0.1:4321. Used when serve is yes.",
-    ),
-    field(
-        "reserve",
-        "reserve",
-        FieldKind::OptionalInteger,
-        "Matches held for local workers while serving helpers. Empty uses the worker count.",
-    ),
-    field(
-        "log",
-        "log file",
-        FieldKind::Text,
-        "Optional file that receives this run's log lines. Empty disables log output to a file.",
     ),
 ];
 
 const CONNECT_FIELDS: &[FieldDef] = &[
-    ENGINES_DIR_FIELD,
-    ENGINE_FIELD,
     field(
         "address",
-        "address",
+        "Address",
         FieldKind::Text,
         "Host address to join, for example 127.0.0.1:4321. Use haipa-tune connect --scan on the CLI to discover hosts.",
     ),
     field(
         "workers",
-        "workers",
+        "Workers",
         FieldKind::OptionalInteger,
         "Concurrent matches this helper runs. Empty uses CPU count - 1.",
     ),
     field(
         "reserve",
-        "reserve",
+        "Helper reserve",
         FieldKind::OptionalInteger,
         "Buffered plus in-flight matches per helper. Empty matches the worker count.",
     ),
     field(
         "retries",
-        "retries",
+        "Retries",
         FieldKind::Integer,
         "Consecutive failed connection attempts before giving up. 0 retries forever.",
-    ),
-    field(
-        "log",
-        "log file",
-        FieldKind::Text,
-        "Optional file that receives this helper's log lines. Empty disables log output to a file.",
     ),
 ];
 
 fn page_fields(page: Page) -> &'static [FieldDef] {
     match page {
+        Page::Shared => SHARED_FIELDS,
         Page::Tune => TUNE_FIELDS,
         Page::Compare => COMPARE_FIELDS,
         Page::Connect => CONNECT_FIELDS,
@@ -417,48 +438,62 @@ fn selected_engine_name(config: &TuiConfig) -> String {
     entries.first().cloned().unwrap_or_default()
 }
 
-fn option_text<T: ToString>(value: Option<T>) -> String {
-    value.map(|inner| inner.to_string()).unwrap_or_default()
+fn platform_text(platform: Platform) -> String {
+    match platform {
+        Platform::Toj => "Toj",
+        Platform::Botris => "Botris",
+        Platform::Io => "Io",
+    }
+    .to_string()
 }
 
 fn bool_text(value: bool) -> String {
-    if value { "yes" } else { "no" }.to_string()
+    if value { "Yes" } else { "No" }.to_string()
+}
+
+fn effective_connect_workers(config: &TuiConfig) -> usize {
+    config.connect.workers.unwrap_or_else(default_threads)
 }
 
 fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
     match (page, id) {
-        (_, "engines_dir") => config.engines_dir.clone(),
-        (_, "engine") => selected_engine_name(config),
-        (Page::Tune, "threads") => option_text(config.tune.threads),
-        (Page::Tune, "iters") => option_text(config.tune.iters),
+        (Page::Shared, "engines_dir") => config.engines_dir.clone(),
+        (Page::Shared, "engine") => selected_engine_name(config),
+        (Page::Shared, "platform") => platform_text(config.shared.platform),
+        (Page::Shared, "iters") => config.shared.iters.unwrap_or(DEFAULT_ITERS).to_string(),
+        (Page::Shared, "serve") => bool_text(config.shared.serve),
+        (Page::Shared, "listen") => config.shared.listen.clone(),
+        (Page::Shared, "reserve") => config
+            .shared
+            .reserve
+            .unwrap_or_else(default_threads)
+            .to_string(),
+        (Page::Shared, "log") => config.shared.log.clone(),
+        (Page::Tune, "threads") => config
+            .tune
+            .threads
+            .unwrap_or_else(default_threads)
+            .to_string(),
         (Page::Tune, "anchors") => config.tune.anchors.to_string(),
         (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor.to_string(),
-        (Page::Tune, "promote_cap") => option_text(config.tune.promote_cap),
+        (Page::Tune, "promote_cap") => config.tune.promote_cap.unwrap_or(0).to_string(),
         (Page::Tune, "center") => config.tune.center.clone(),
         (Page::Tune, "anchor") => config.tune.anchor.clone(),
         (Page::Tune, "position_start") => config.tune.position_start.to_string(),
         (Page::Tune, "state") => config.tune.state.clone(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output.clone(),
-        (Page::Tune, "platform") => config.tune.platform.as_str().to_string(),
-        (Page::Tune, "serve") => bool_text(config.tune.serve),
-        (Page::Tune, "listen") => config.tune.listen.clone(),
-        (Page::Tune, "reserve") => option_text(config.tune.reserve),
-        (Page::Tune, "log") => config.tune.log.clone(),
         (Page::Compare, "theta_first") => config.compare.theta_first.clone(),
         (Page::Compare, "theta_second") => config.compare.theta_second.clone(),
         (Page::Compare, "games") => config.compare.games.to_string(),
         (Page::Compare, "seeds") => config.compare.seeds.clone(),
-        (Page::Compare, "iters") => option_text(config.compare.iters),
-        (Page::Compare, "platform") => config.compare.platform.as_str().to_string(),
-        (Page::Compare, "serve") => bool_text(config.compare.serve),
-        (Page::Compare, "listen") => config.compare.listen.clone(),
-        (Page::Compare, "reserve") => option_text(config.compare.reserve),
-        (Page::Compare, "log") => config.compare.log.clone(),
         (Page::Connect, "address") => config.connect.address.clone(),
-        (Page::Connect, "workers") => option_text(config.connect.workers),
-        (Page::Connect, "reserve") => option_text(config.connect.reserve),
+        (Page::Connect, "workers") => effective_connect_workers(config).to_string(),
+        (Page::Connect, "reserve") => config
+            .connect
+            .reserve
+            .unwrap_or_else(|| effective_connect_workers(config))
+            .to_string(),
         (Page::Connect, "retries") => config.connect.retries.to_string(),
-        (Page::Connect, "log") => config.connect.log.clone(),
         _ => String::new(),
     }
 }
@@ -504,7 +539,7 @@ fn assign_text(
     text: &str,
 ) -> std::result::Result<(), String> {
     match (page, id) {
-        (_, "engines_dir") => {
+        (Page::Shared, "engines_dir") => {
             let trimmed = text.trim();
             config.engines_dir = if trimmed.is_empty() {
                 DEFAULT_ENGINES_DIR.to_string()
@@ -518,32 +553,30 @@ fn assign_text(
                 config.engine.clear();
             }
         }
+        (Page::Shared, "iters") => config.shared.iters = parse_optional_integer(text)?,
+        (Page::Shared, "listen") => config.shared.listen = text.to_string(),
+        (Page::Shared, "reserve") => config.shared.reserve = parse_optional_integer(text)?,
+        (Page::Shared, "log") => config.shared.log = text.to_string(),
         (Page::Tune, "threads") => config.tune.threads = parse_optional_integer(text)?,
-        (Page::Tune, "iters") => config.tune.iters = parse_optional_integer(text)?,
         (Page::Tune, "anchors") => config.tune.anchors = parse_integer(text)?,
         (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor = parse_integer(text)?,
-        (Page::Tune, "promote_cap") => config.tune.promote_cap = parse_optional_integer(text)?,
+        (Page::Tune, "promote_cap") => {
+            let value: Option<usize> = parse_optional_integer(text)?;
+            config.tune.promote_cap = value.filter(|value| *value != 0);
+        }
         (Page::Tune, "center") => config.tune.center = text.to_string(),
         (Page::Tune, "anchor") => config.tune.anchor = text.to_string(),
         (Page::Tune, "position_start") => config.tune.position_start = parse_float_value(text)?,
         (Page::Tune, "state") => config.tune.state = text.to_string(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output = text.to_string(),
-        (Page::Tune, "listen") => config.tune.listen = text.to_string(),
-        (Page::Tune, "reserve") => config.tune.reserve = parse_optional_integer(text)?,
-        (Page::Tune, "log") => config.tune.log = text.to_string(),
         (Page::Compare, "theta_first") => config.compare.theta_first = text.to_string(),
         (Page::Compare, "theta_second") => config.compare.theta_second = text.to_string(),
         (Page::Compare, "games") => config.compare.games = parse_integer(text)?,
         (Page::Compare, "seeds") => config.compare.seeds = text.to_string(),
-        (Page::Compare, "iters") => config.compare.iters = parse_optional_integer(text)?,
-        (Page::Compare, "listen") => config.compare.listen = text.to_string(),
-        (Page::Compare, "reserve") => config.compare.reserve = parse_optional_integer(text)?,
-        (Page::Compare, "log") => config.compare.log = text.to_string(),
         (Page::Connect, "address") => config.connect.address = text.to_string(),
         (Page::Connect, "workers") => config.connect.workers = parse_optional_integer(text)?,
         (Page::Connect, "reserve") => config.connect.reserve = parse_optional_integer(text)?,
         (Page::Connect, "retries") => config.connect.retries = parse_integer(text)?,
-        (Page::Connect, "log") => config.connect.log = text.to_string(),
         _ => return Err("field is not text-editable".to_string()),
     }
     Ok(())
@@ -551,12 +584,8 @@ fn assign_text(
 
 fn toggle_field(config: &mut TuiConfig, page: Page, id: &str) -> bool {
     match (page, id) {
-        (Page::Tune, "serve") => {
-            config.tune.serve = !config.tune.serve;
-            true
-        }
-        (Page::Compare, "serve") => {
-            config.compare.serve = !config.compare.serve;
+        (Page::Shared, "serve") => {
+            config.shared.serve = !config.shared.serve;
             true
         }
         _ => false,
@@ -565,8 +594,7 @@ fn toggle_field(config: &mut TuiConfig, page: Page, id: &str) -> bool {
 
 fn cycle_platform_field(config: &mut TuiConfig, page: Page, id: &str, forward: bool) -> bool {
     let platform = match (page, id) {
-        (Page::Tune, "platform") => &mut config.tune.platform,
-        (Page::Compare, "platform") => &mut config.compare.platform,
+        (Page::Shared, "platform") => &mut config.shared.platform,
         _ => return false,
     };
     let index = Platform::ALL
@@ -733,6 +761,7 @@ struct Dashboard {
     editing: Option<EditState>,
     help_visible: bool,
     running: Option<Running>,
+    board_prefs_dirty: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -779,6 +808,7 @@ impl Dashboard {
             editing: None,
             help_visible: false,
             running: None,
+            board_prefs_dirty: false,
         }
     }
 
@@ -963,6 +993,13 @@ impl Dashboard {
     }
 
     fn request_run(&mut self) -> SetupAction {
+        if self.page == Page::Shared {
+            self.set_status(
+                StatusKind::Info,
+                "Shared settings apply to the operation tabs; press 1 Tune, 2 Connect or 3 Compare to run",
+            );
+            return SetupAction::None;
+        }
         match validate_page(&self.config, self.page) {
             Ok(()) => SetupAction::Start(self.page),
             Err(errors) => {
@@ -1026,6 +1063,10 @@ impl Dashboard {
             }
             KeyCode::Char('3') => {
                 self.switch_page(Page::Compare);
+                SetupAction::None
+            }
+            KeyCode::Char('4') => {
+                self.switch_page(Page::Shared);
                 SetupAction::None
             }
             KeyCode::Char('?') => {
@@ -1119,6 +1160,13 @@ impl Dashboard {
     }
 
     fn start_run(&mut self, page: Page) {
+        if page == Page::Shared {
+            self.set_status(
+                StatusKind::Info,
+                "Shared settings apply to the operation tabs; press 1 Tune, 2 Connect or 3 Compare to run",
+            );
+            return;
+        }
         if let Err(errors) = validate_page(&self.config, page) {
             self.set_status(
                 StatusKind::Error,
@@ -1141,7 +1189,12 @@ impl Dashboard {
             return;
         }
         self.load_warning = None;
-        let (reporter, receiver) = runner::channel_reporter();
+        let board_control = Arc::new(BoardControl::default());
+        let mut state = OperationState::new(operation_title(page))
+            .with_board_control(Arc::clone(&board_control));
+        state.apply_board_prefs(&self.config.board);
+        let (reporter, receiver) =
+            runner::channel_reporter_with_control(Arc::clone(&board_control));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let config = self.config.clone();
@@ -1152,7 +1205,7 @@ impl Dashboard {
             Ok(handle) => {
                 self.status = None;
                 self.running = Some(Running {
-                    state: OperationState::new(operation_title(page)),
+                    state,
                     receiver,
                     cancel,
                     handle: Some(handle),
@@ -1166,20 +1219,20 @@ impl Dashboard {
         }
     }
 
-    fn poll_running(&mut self) {
+    fn poll_running(&mut self) -> bool {
         let Some(running) = self.running.as_mut() else {
-            return;
+            return false;
         };
-        runner::drain_messages(&running.receiver, &mut running.state);
+        let changed = runner::drain_messages(&running.receiver, &mut running.state);
         if running.finished {
-            return;
+            return changed;
         }
         if !running
             .handle
             .as_ref()
             .is_some_and(|handle| handle.is_finished())
         {
-            return;
+            return changed;
         }
         let handle = running.handle.take().expect("worker handle is present");
         runner::drain_messages(&running.receiver, &mut running.state);
@@ -1190,6 +1243,34 @@ impl Dashboard {
         runner::drain_messages(&running.receiver, &mut running.state);
         runner::finalize(&mut running.state, &result);
         running.finished = true;
+        let _ = changed;
+        true
+    }
+
+    fn refresh_board_preferences(&mut self) -> bool {
+        let Some(running) = self.running.as_ref() else {
+            return false;
+        };
+        let changed = runner::update_board_preferences(&mut self.config, &running.state);
+        if changed {
+            self.board_prefs_dirty = true;
+        }
+        changed
+    }
+
+    fn persist_board_preferences(&mut self) {
+        self.board_prefs_dirty = false;
+        match self.config.save() {
+            Ok(()) => self.load_warning = None,
+            Err(error) => {
+                let message = format!("cannot save preferences: {error:#}");
+                if let Some(running) = self.running.as_mut() {
+                    running.state.apply_log(&format!("error: {message}"));
+                } else {
+                    self.set_status(StatusKind::Error, message);
+                }
+            }
+        }
     }
 
     fn finish_to_setup(&mut self) {
@@ -1216,6 +1297,7 @@ impl Dashboard {
         if is_ctrl_c(key) {
             if let Some(running) = self.running.as_mut() {
                 running.cancel.store(true, Ordering::SeqCst);
+                running.state.board_control().release();
                 wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
             }
             self.running = None;
@@ -1226,10 +1308,12 @@ impl Dashboard {
             .as_ref()
             .is_some_and(|running| running.finished);
         if finished {
-            if is_board_key(key) {
-                if let Some(running) = self.running.as_mut() {
-                    running.state.toggle_board();
-                }
+            let handled = self
+                .running
+                .as_mut()
+                .is_some_and(|running| runner::handle_board_control(&mut running.state, key));
+            if handled {
+                self.refresh_board_preferences();
                 return RunningControl::Continue;
             }
             if matches!(
@@ -1241,10 +1325,12 @@ impl Dashboard {
             }
             return RunningControl::Continue;
         }
-        if is_board_key(key) {
-            if let Some(running) = self.running.as_mut() {
-                running.state.toggle_board();
-            }
+        let handled = self
+            .running
+            .as_mut()
+            .is_some_and(|running| runner::handle_board_control(&mut running.state, key));
+        if handled {
+            self.refresh_board_preferences();
             return RunningControl::Continue;
         }
         if key.code == KeyCode::Tab {
@@ -1259,6 +1345,7 @@ impl Dashboard {
         ) {
             if let Some(running) = self.running.as_mut() {
                 running.cancel.store(true, Ordering::SeqCst);
+                running.state.board_control().release();
                 wait_for_worker(&mut running.handle, CANCEL_JOIN_TIMEOUT);
             }
             self.running = None;
@@ -1271,9 +1358,28 @@ impl Dashboard {
 
 fn validate_page(config: &TuiConfig, page: Page) -> std::result::Result<(), Vec<String>> {
     match page {
-        Page::Tune => config.tune.validate(),
-        Page::Compare => config.compare.validate(),
+        Page::Shared => config.shared.validate(),
+        Page::Tune => combine_errors(config.shared.validate(), config.tune.validate()),
+        Page::Compare => combine_errors(config.shared.validate(), config.compare.validate()),
         Page::Connect => config.connect.validate(),
+    }
+}
+
+fn combine_errors(
+    first: std::result::Result<(), Vec<String>>,
+    second: std::result::Result<(), Vec<String>>,
+) -> std::result::Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if let Err(items) = first {
+        errors.extend(items);
+    }
+    if let Err(items) = second {
+        errors.extend(items);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
@@ -1288,12 +1394,6 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 fn is_ctrl_s(key: &KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
         && key.modifiers.contains(KeyModifiers::CONTROL)
-}
-
-fn is_board_key(key: &KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Char('b') | KeyCode::Char('B'))
-        && !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT)
 }
 
 fn wait_for_worker(handle: &mut Option<JoinHandle<Result<()>>>, timeout: Duration) {
@@ -1330,6 +1430,10 @@ impl Reporter for FileReporter {
     fn board(&self, snapshot: MatchSnapshot) {
         self.inner.board(snapshot);
     }
+
+    fn board_control(&self) -> Option<Arc<BoardControl>> {
+        self.inner.board_control()
+    }
 }
 
 fn reporter_with_log_file(path: &str, reporter: Arc<dyn Reporter>) -> Result<Arc<dyn Reporter>> {
@@ -1352,24 +1456,37 @@ fn run_worker(
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     match page {
-        Page::Tune => run_tune_worker(config.tune, engine, reporter, cancel),
-        Page::Compare => run_compare_worker(config.compare, engine, reporter, cancel),
-        Page::Connect => run_connect_worker(config.connect, engine, reporter, cancel),
+        Page::Shared => bail!("shared settings cannot be run directly"),
+        Page::Tune => run_tune_worker(config.shared, config.tune, engine, reporter, cancel),
+        Page::Compare => {
+            run_compare_worker(config.shared, config.compare, engine, reporter, cancel)
+        }
+        Page::Connect => {
+            run_connect_worker(config.shared, config.connect, engine, reporter, cancel)
+        }
     }
 }
 
 fn run_tune_worker(
+    shared: SharedPrefs,
     prefs: TunePrefs,
     engine: PathBuf,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
-    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let reporter = reporter_with_log_file(&shared.log, reporter)?;
     let handshake = probe_engine(&engine)?;
     let info = handshake
-        .platform(prefs.platform)
+        .platform(shared.platform)
         .map_err(anyhow::Error::msg)?;
-    let config = build_tuner_config(&prefs, engine, &info.default_theta, reporter, cancel)?;
+    let config = build_tuner_config(
+        &shared,
+        &prefs,
+        engine,
+        &info.default_theta,
+        reporter,
+        cancel,
+    )?;
     let outcome = tuner::run(config)?;
     if outcome.stopped_by_cancel {
         return Ok(());
@@ -1378,28 +1495,37 @@ fn run_tune_worker(
 }
 
 fn run_compare_worker(
+    shared: SharedPrefs,
     prefs: ComparePrefs,
     engine: PathBuf,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
-    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let reporter = reporter_with_log_file(&shared.log, reporter)?;
     let handshake = probe_engine(&engine)?;
     let info = handshake
-        .platform(prefs.platform)
+        .platform(shared.platform)
         .map_err(anyhow::Error::msg)?;
-    let config = build_compare_config(&prefs, engine, &info.default_theta, reporter, cancel)?;
+    let config = build_compare_config(
+        &shared,
+        &prefs,
+        engine,
+        &info.default_theta,
+        reporter,
+        cancel,
+    )?;
     compare::run(config)?;
     Ok(())
 }
 
 fn run_connect_worker(
+    shared: SharedPrefs,
     prefs: ConnectPrefs,
     engine: PathBuf,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
-    let reporter = reporter_with_log_file(&prefs.log, reporter)?;
+    let reporter = reporter_with_log_file(&shared.log, reporter)?;
     let config = build_client_config(&prefs, engine, reporter, cancel)?;
     connect::run_client(config)
 }
@@ -1466,26 +1592,30 @@ fn resolve_listen(
 }
 
 fn build_tuner_config(
+    shared: &SharedPrefs,
     prefs: &TunePrefs,
     engine: PathBuf,
     default_theta: &[f64],
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<TunerConfig> {
+    shared
+        .validate()
+        .map_err(|errors| anyhow!("invalid shared preferences: {}", errors.join("; ")))?;
     prefs
         .validate()
         .map_err(|errors| anyhow!("invalid tune preferences: {}", errors.join("; ")))?;
     let center = optional_theta_spec(&prefs.center, default_theta)?;
     let anchor = optional_theta_spec(&prefs.anchor, default_theta)?;
-    let match_options = build_match_options(prefs.iters)?;
-    let (listen, reserve) = resolve_listen(prefs.serve, &prefs.listen, prefs.reserve)?;
+    let match_options = build_match_options(shared.iters)?;
+    let (listen, reserve) = resolve_listen(shared.serve, &shared.listen, shared.reserve)?;
     let anchor_output = if prefs.anchor_output.trim().is_empty() {
         None
     } else {
         Some(PathBuf::from(prefs.anchor_output.trim()))
     };
     Ok(TunerConfig {
-        platform: prefs.platform,
+        platform: shared.platform,
         engine_binary: engine,
         threads: prefs.threads.unwrap_or(0),
         state_path: PathBuf::from(prefs.state.trim()),
@@ -1507,12 +1637,16 @@ fn build_tuner_config(
 }
 
 fn build_compare_config(
+    shared: &SharedPrefs,
     prefs: &ComparePrefs,
     engine: PathBuf,
     default_theta: &[f64],
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<CompareConfig> {
+    shared
+        .validate()
+        .map_err(|errors| anyhow!("invalid shared preferences: {}", errors.join("; ")))?;
     prefs
         .validate()
         .map_err(|errors| anyhow!("invalid compare preferences: {}", errors.join("; ")))?;
@@ -1520,12 +1654,12 @@ fn build_compare_config(
         .context("cannot resolve first theta")?;
     let second_theta = required_theta_spec(&prefs.theta_second, default_theta)
         .context("cannot resolve second theta")?;
-    let match_options = build_match_options(prefs.iters)?;
+    let match_options = build_match_options(shared.iters)?;
     let seeds = seed_list(&prefs.seeds)?;
     let games = usize::try_from(prefs.games).context("games does not fit this platform")?;
-    let (listen, reserve) = resolve_listen(prefs.serve, &prefs.listen, prefs.reserve)?;
+    let (listen, reserve) = resolve_listen(shared.serve, &shared.listen, shared.reserve)?;
     Ok(CompareConfig {
-        platform: prefs.platform,
+        platform: shared.platform,
         engine_binary: engine,
         first_theta,
         second_theta,
@@ -1597,7 +1731,7 @@ fn render_setup(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
         return;
     }
     let footer = build_footer_lines(app, area.width);
-    let header_height = area.height.min(2);
+    let header_height = area.height.min(header_height(app, area.width));
     let min_form = if area.height >= 16 {
         6
     } else if area.height >= 8 {
@@ -1705,7 +1839,7 @@ fn build_footer_lines(app: &Dashboard, width: u16) -> FooterLines {
         let mut lines = Vec::new();
         if let Some(field) = app.fields().get(app.focus) {
             lines.extend(styled_wrapped(
-                &format!("Hint — {}: {}", field.label, field.hint),
+                &format!("Hint — {}", field.hint),
                 theme::text_style(),
                 width,
             ));
@@ -1722,13 +1856,13 @@ fn build_footer_lines(app: &Dashboard, width: u16) -> FooterLines {
         let mut lines = Vec::new();
         if let Some(field) = app.fields().get(app.focus) {
             lines.extend(styled_wrapped(
-                &format!("Hint — {}: {}", field.label, field.hint),
+                &format!("Hint — {}", field.hint),
                 theme::text_style(),
                 width,
             ));
         }
         lines.extend(styled_wrapped(
-            "Up/Down move  Enter edit  Left/Right cycle  Tab/1-3 page  r run  Ctrl+S save  ? help  q quit",
+            "Up/Down move  Enter edit  Left/Right cycle  Tab/1-4 page  r run  Ctrl+S save  ? help  q quit",
             theme::muted_style(),
             width,
         ));
@@ -1750,8 +1884,11 @@ fn build_help_lines(width: u16) -> Vec<Line<'static>> {
             "cycle platform or engine selector, or move text cursor",
         ),
         ("Tab / Shift-Tab", "switch page"),
-        ("1 / 2 / 3", "switch to Tune / Connect / Compare"),
-        ("r or F5", "validate, save and run current page"),
+        (
+            "1 / 2 / 3 / 4",
+            "switch to Tune / Connect / Compare / Shared",
+        ),
+        ("r or F5", "validate, save and run current operation tab"),
         ("Ctrl+S", "validate and save preferences"),
         ("Enter / Esc", "commit or cancel text editing"),
         ("Backspace / Delete", "edit text"),
@@ -1763,6 +1900,16 @@ fn build_help_lines(width: u16) -> Vec<Line<'static>> {
         lines.extend(styled_wrapped(&text, theme::muted_style(), width));
     }
     lines
+}
+
+fn description_lines(page: Page, width: u16) -> Vec<String> {
+    let mut lines = wrap_text(page_description(page), width.max(1) as usize);
+    lines.truncate(3);
+    lines
+}
+
+fn header_height(app: &Dashboard, width: u16) -> u16 {
+    2 + description_lines(app.page, width).len() as u16
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &Dashboard) {
@@ -1797,6 +1944,17 @@ fn render_header(frame: &mut Frame, area: Rect, app: &Dashboard) {
         frame.render_widget(
             Paragraph::new(engine),
             Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+    }
+    if area.height >= 3 {
+        let lines: Vec<Line<'static>> = description_lines(app.page, area.width)
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, theme::text_style())))
+            .collect();
+        let height = (area.height - 2).min(lines.len() as u16);
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect::new(area.x, area.y + 2, area.width, height),
         );
     }
 }
@@ -1926,7 +2084,7 @@ fn render_form(frame: &mut Frame, area: Rect, app: &mut Dashboard) {
 fn display_field(field: FieldDef, raw: &str, focused: bool) -> (String, Style) {
     match field.kind {
         FieldKind::Toggle => {
-            if raw == "yes" {
+            if raw == "Yes" {
                 (raw.to_string(), theme::success_style())
             } else {
                 (raw.to_string(), theme::muted_style())
@@ -1942,23 +2100,21 @@ fn display_field(field: FieldDef, raw: &str, focused: bool) -> (String, Style) {
         ),
         FieldKind::Engine => {
             if raw.is_empty() {
-                ("(no engine binaries)".to_string(), theme::warning_style())
+                ("No engine binaries".to_string(), theme::warning_style())
             } else if focused {
                 (raw.to_string(), theme::accent_style())
             } else {
                 (raw.to_string(), theme::text_style())
             }
         }
-        FieldKind::OptionalInteger => {
-            if raw.is_empty() {
-                ("(default)".to_string(), theme::muted_style())
-            } else {
-                (raw.to_string(), theme::text_style())
-            }
-        }
+        FieldKind::OptionalInteger => (raw.to_string(), theme::text_style()),
         FieldKind::Text => {
             if raw.is_empty() {
-                ("(none)".to_string(), theme::muted_style())
+                if field.id == "seeds" {
+                    ("Random".to_string(), theme::muted_style())
+                } else {
+                    ("None".to_string(), theme::muted_style())
+                }
             } else {
                 (raw.to_string(), theme::text_style())
             }

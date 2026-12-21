@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -8,8 +10,9 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::live::MatchSnapshot;
-use crate::progress::{Snapshot, Table};
+use crate::progress::{BoardControl, Snapshot, Table};
 use crate::ui::board::{match_panel_height, render_match, MATCH_HEIGHT, MATCH_WIDTH};
+use crate::ui::config::BoardPrefs;
 use crate::ui::theme;
 
 pub const DEFAULT_LOG_CAPACITY: usize = 500;
@@ -83,6 +86,13 @@ pub struct OperationState {
     featured_match: Option<u64>,
     show_board: bool,
     active_pane: OperationPane,
+    board_control: Arc<BoardControl>,
+    board_sync: bool,
+    pending_board: VecDeque<MatchSnapshot>,
+    frame_presented_board: bool,
+    frame_board_turn: Option<(u64, u64)>,
+    last_board_turn: Option<(u64, u64)>,
+    last_board_turn_render: Option<Instant>,
 }
 
 impl OperationState {
@@ -95,12 +105,97 @@ impl OperationState {
             featured_match: None,
             show_board: true,
             active_pane: OperationPane::Tables,
+            board_control: Arc::new(BoardControl::default()),
+            board_sync: false,
+            pending_board: VecDeque::new(),
+            frame_presented_board: false,
+            frame_board_turn: None,
+            last_board_turn: None,
+            last_board_turn_render: None,
         }
     }
 
     pub fn with_log_capacity(mut self, capacity: usize) -> Self {
         self.logs = LogRing::new(capacity);
         self
+    }
+
+    pub fn with_board_control(mut self, board_control: Arc<BoardControl>) -> Self {
+        self.board_control = board_control;
+        self
+    }
+
+    pub fn board_control(&self) -> &Arc<BoardControl> {
+        &self.board_control
+    }
+
+    pub fn apply_board_prefs(&mut self, prefs: &BoardPrefs) {
+        self.show_board = prefs.visible;
+        self.board_sync = prefs.sync;
+        self.board_control.set_rate_tenths(prefs.rate_tenths());
+        self.apply_effective_board_sync();
+    }
+
+    pub fn board_prefs(&self) -> BoardPrefs {
+        BoardPrefs {
+            visible: self.show_board,
+            sync: self.board_sync,
+            rate: self.board_control.rate_per_second(),
+        }
+    }
+
+    fn apply_effective_board_sync(&mut self) {
+        let effective = self.board_sync && self.show_board;
+        let was_active = self.board_control.sync_enabled();
+        self.board_control.set_sync(effective);
+        if was_active && !effective {
+            self.flush_pending_board();
+        }
+    }
+
+    pub fn board_sync_enabled(&self) -> bool {
+        self.board_sync
+    }
+
+    pub fn board_sync_active(&self) -> bool {
+        self.board_control.sync_enabled()
+    }
+
+    pub fn board_rate_per_second(&self) -> f64 {
+        self.board_control.rate_per_second()
+    }
+
+    pub fn board_interval(&self) -> Duration {
+        self.board_control.interval()
+    }
+
+    pub fn has_pending_board_frames(&self) -> bool {
+        !self.pending_board.is_empty()
+    }
+
+    pub fn toggle_board_sync(&mut self) {
+        self.board_sync = !self.board_sync;
+        self.apply_effective_board_sync();
+    }
+
+    pub fn board_frame_delay(&self) -> Option<Duration> {
+        let next = self.pending_board.front()?;
+        if !self.board_control.sync_enabled() {
+            return Some(Duration::ZERO);
+        }
+        let identity = (next.match_key, next.turn);
+        if self.last_board_turn == Some(identity) {
+            return Some(Duration::ZERO);
+        }
+        let Some(last) = self.last_board_turn_render else {
+            return Some(Duration::ZERO);
+        };
+        let interval = self.board_control.interval();
+        Some(interval.saturating_sub(last.elapsed()))
+    }
+
+    pub fn adjust_board_rate(&mut self, forward: bool) {
+        self.board_control.adjust_rate(forward);
     }
 
     pub fn title(&self) -> &str {
@@ -136,6 +231,14 @@ impl OperationState {
     }
 
     pub fn apply_board(&mut self, snapshot: MatchSnapshot) {
+        if self.board_control.sync_enabled() {
+            self.pending_board.push_back(snapshot);
+        } else {
+            self.apply_board_now(snapshot);
+        }
+    }
+
+    fn apply_board_now(&mut self, snapshot: MatchSnapshot) {
         if let Some(featured) = self.featured_match {
             if featured != snapshot.match_key {
                 return;
@@ -149,13 +252,65 @@ impl OperationState {
         self.board = Some(snapshot);
     }
 
+    fn flush_pending_board(&mut self) {
+        while let Some(snapshot) = self.pending_board.pop_front() {
+            self.apply_board_now(snapshot);
+        }
+        self.frame_presented_board = false;
+        self.frame_board_turn = None;
+        self.last_board_turn = None;
+        self.last_board_turn_render = None;
+    }
+
+    pub fn prepare_frame(&mut self) -> bool {
+        if !self.board_control.sync_enabled() {
+            if !self.pending_board.is_empty() {
+                self.flush_pending_board();
+            }
+            return false;
+        }
+        let Some(delay) = self.board_frame_delay() else {
+            return false;
+        };
+        if !delay.is_zero() {
+            return false;
+        }
+        let Some(snapshot) = self.pending_board.pop_front() else {
+            return false;
+        };
+        let identity = (snapshot.match_key, snapshot.turn);
+        self.apply_board_now(snapshot);
+        self.frame_presented_board = true;
+        self.frame_board_turn = Some(identity);
+        true
+    }
+
+    pub fn finish_frame(&mut self) {
+        if self.frame_presented_board {
+            self.frame_presented_board = false;
+            if let Some(identity) = self.frame_board_turn.take() {
+                if self.last_board_turn != Some(identity) {
+                    self.last_board_turn = Some(identity);
+                    self.last_board_turn_render = Some(Instant::now());
+                }
+            }
+            self.board_control.mark_rendered();
+        }
+    }
+
     pub fn clear_board(&mut self) {
         self.board = None;
         self.featured_match = None;
+        self.pending_board.clear();
+        self.frame_presented_board = false;
+        self.frame_board_turn = None;
+        self.last_board_turn = None;
+        self.last_board_turn_render = None;
     }
 
     pub fn toggle_board(&mut self) {
         self.show_board = !self.show_board;
+        self.apply_effective_board_sync();
     }
 
     pub fn toggle_pane(&mut self) {
@@ -477,13 +632,24 @@ fn format_duration(ms: u64) -> String {
 fn footer_line(state: &OperationState, show_tab_hint: bool) -> Line<'static> {
     let tab_hint = if show_tab_hint { "tab pane  ·  " } else { "" };
     let board_hint = if state.board().is_some() {
-        if state.show_board {
-            "b hide board  ·  "
+        let visibility = if state.show_board {
+            "b hide board"
         } else {
-            "b show board  ·  "
-        }
+            "b show board"
+        };
+        let sync = if !state.board_sync_enabled() {
+            "off"
+        } else if state.show_board {
+            "on"
+        } else {
+            "on (paused)"
+        };
+        format!(
+            "{visibility}  ·  s sync {sync}  ·  left/right rate {:.1}/s  ·  ",
+            state.board_rate_per_second()
+        )
     } else {
-        ""
+        String::new()
     };
     let quit = if state.is_finished() {
         "enter/esc/q close"
@@ -936,6 +1102,7 @@ mod tests {
     use crate::rules::{piece_cells, Board, Piece};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use std::thread;
 
     fn render_operation_buffer(width: u16, height: u16, state: &OperationState) -> Buffer {
         let backend = TestBackend::new(width, height);
@@ -1313,5 +1480,141 @@ mod tests {
         assert!(state.is_finished());
         let buffer = render_operation_buffer(60, 10, &state);
         assert!(buffer_text(&buffer).contains("enter/esc/q close"));
+    }
+
+    #[test]
+    fn board_sync_queues_every_frame_and_flushes_when_disabled() {
+        let mut state = OperationState::new("sync");
+        assert!(!state.board_sync_enabled());
+        state
+            .board_control()
+            .set_rate_tenths(crate::progress::MAX_BOARD_RATE_TENTHS);
+        state.toggle_board_sync();
+        assert!(state.board_sync_enabled());
+        let mut first = sample_board_snapshot();
+        first.turn = 1;
+        let mut second = first.clone();
+        second.turn = 2;
+        state.apply_board(first);
+        state.apply_board(second);
+        assert!(state.board().is_none());
+        assert!(state.has_pending_board_frames());
+        assert!(state.prepare_frame());
+        assert_eq!(state.board().unwrap().turn, 1);
+        state.finish_frame();
+        assert!(!state.prepare_frame());
+        let delay = state.board_frame_delay().unwrap();
+        assert!(!delay.is_zero());
+        thread::sleep(delay + Duration::from_millis(2));
+        assert!(state.prepare_frame());
+        assert_eq!(state.board().unwrap().turn, 2);
+        state.finish_frame();
+        let mut third = state.board().unwrap().clone();
+        third.turn = 3;
+        state.apply_board(third);
+        state.toggle_board_sync();
+        assert!(!state.board_sync_enabled());
+        assert_eq!(state.board().unwrap().turn, 3);
+        assert!(!state.has_pending_board_frames());
+    }
+
+    #[test]
+    fn board_sync_paces_new_turns_but_renders_both_player_moves_together() {
+        let mut state = OperationState::new("turns");
+        state
+            .board_control()
+            .set_rate_tenths(crate::progress::MAX_BOARD_RATE_TENTHS);
+        state.toggle_board_sync();
+        let mut first = sample_board_snapshot();
+        first.turn = 1;
+        first.first.moves = 1;
+        let mut second = first.clone();
+        second.second.moves = 1;
+        let mut next_turn = first.clone();
+        next_turn.turn = 2;
+        next_turn.first.moves = 2;
+        state.apply_board(first);
+        state.apply_board(second);
+        state.apply_board(next_turn);
+        assert!(state.prepare_frame());
+        assert_eq!(state.board().unwrap().turn, 1);
+        state.finish_frame();
+        assert!(state.prepare_frame());
+        assert_eq!(state.board().unwrap().turn, 1);
+        assert_eq!(state.board().unwrap().second.moves, 1);
+        state.finish_frame();
+        assert!(!state.prepare_frame());
+        let delay = state.board_frame_delay().unwrap();
+        assert!(!delay.is_zero());
+        thread::sleep(delay + Duration::from_millis(2));
+        assert!(state.prepare_frame());
+        assert_eq!(state.board().unwrap().turn, 2);
+        state.finish_frame();
+    }
+
+    #[test]
+    fn hiding_board_suspends_sync_and_showing_resumes_it() {
+        let mut state = OperationState::new("hide");
+        state.toggle_board_sync();
+        assert!(state.board_sync_enabled());
+        assert!(state.board_sync_active());
+        state.toggle_board();
+        assert!(!state.board_enabled());
+        assert!(state.board_sync_enabled());
+        assert!(!state.board_sync_active());
+        let first = sample_board_snapshot();
+        state.apply_board(first);
+        assert!(state.board().is_some());
+        assert!(!state.has_pending_board_frames());
+        state.toggle_board();
+        assert!(state.board_sync_active());
+        let mut next = sample_board_snapshot();
+        next.turn = 13;
+        state.apply_board(next);
+        assert!(state.has_pending_board_frames());
+        state.toggle_board();
+        assert_eq!(state.board().unwrap().turn, 13);
+        assert!(!state.has_pending_board_frames());
+        assert!(state.board_prefs().sync);
+    }
+
+    #[test]
+    fn board_rate_adjusts_by_tenths_and_clamps() {
+        let mut state = OperationState::new("rate");
+        assert_eq!(state.board_rate_per_second(), 3.0);
+        state.adjust_board_rate(true);
+        assert_eq!(state.board_rate_per_second(), 3.1);
+        state.adjust_board_rate(false);
+        assert_eq!(state.board_rate_per_second(), 3.0);
+        state.adjust_board_rate(false);
+        assert_eq!(state.board_rate_per_second(), 2.9);
+        for _ in 0..1000 {
+            state.adjust_board_rate(false);
+        }
+        assert_eq!(state.board_rate_per_second(), 0.1);
+        for _ in 0..1000 {
+            state.adjust_board_rate(true);
+        }
+        assert_eq!(state.board_rate_per_second(), 60.0);
+    }
+
+    #[test]
+    fn footer_shows_board_sync_and_rate_controls() {
+        let mut state = OperationState::new("tune");
+        state.apply_snapshot(Snapshot::new("tune"));
+        state.apply_board(sample_board_snapshot());
+        let text = buffer_text(&render_operation_buffer(140, 45, &state));
+        assert!(text.contains("b hide board"), "{text}");
+        assert!(text.contains("s sync off"), "{text}");
+        assert!(text.contains("left/right rate 3.0/s"), "{text}");
+        state.toggle_board_sync();
+        state.adjust_board_rate(true);
+        let text = buffer_text(&render_operation_buffer(140, 45, &state));
+        assert!(text.contains("s sync on"), "{text}");
+        assert!(text.contains("left/right rate 3.1/s"), "{text}");
+        state.toggle_board();
+        let text = buffer_text(&render_operation_buffer(140, 45, &state));
+        assert!(text.contains("b show board"), "{text}");
+        assert!(text.contains("s sync on (paused)"), "{text}");
     }
 }

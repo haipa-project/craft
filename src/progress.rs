@@ -1,7 +1,116 @@
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::live::MatchSnapshot;
+
+pub const DEFAULT_BOARD_RATE_TENTHS: u32 = 30;
+pub const MIN_BOARD_RATE_TENTHS: u32 = 1;
+pub const MAX_BOARD_RATE_TENTHS: u32 = 600;
+
+#[derive(Debug, Default)]
+struct SyncRenderState {
+    sent: u64,
+    rendered: u64,
+}
+
+#[derive(Debug)]
+pub struct BoardControl {
+    sync: AtomicBool,
+    rate_tenths: AtomicU32,
+    released: AtomicBool,
+    sync_state: Mutex<SyncRenderState>,
+    sync_cv: Condvar,
+}
+
+impl Default for BoardControl {
+    fn default() -> Self {
+        Self {
+            sync: AtomicBool::new(false),
+            rate_tenths: AtomicU32::new(DEFAULT_BOARD_RATE_TENTHS),
+            released: AtomicBool::new(false),
+            sync_state: Mutex::new(SyncRenderState::default()),
+            sync_cv: Condvar::new(),
+        }
+    }
+}
+
+impl BoardControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn sync_enabled(&self) -> bool {
+        self.sync.load(Ordering::SeqCst)
+    }
+
+    pub fn set_sync(&self, enabled: bool) {
+        let _state = self.sync_state.lock().expect("board sync state poisoned");
+        self.sync.store(enabled, Ordering::SeqCst);
+        self.sync_cv.notify_all();
+    }
+
+    pub fn toggle_sync(&self) -> bool {
+        let enabled = !self.sync_enabled();
+        self.set_sync(enabled);
+        enabled
+    }
+
+    pub fn rate_tenths(&self) -> u32 {
+        self.rate_tenths.load(Ordering::SeqCst)
+    }
+
+    pub fn rate_per_second(&self) -> f64 {
+        self.rate_tenths() as f64 / 10.0
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs_f64(10.0 / self.rate_tenths().max(1) as f64)
+    }
+
+    pub fn set_rate_tenths(&self, tenths: u32) -> u32 {
+        let clamped = tenths.clamp(MIN_BOARD_RATE_TENTHS, MAX_BOARD_RATE_TENTHS);
+        self.rate_tenths.store(clamped, Ordering::SeqCst);
+        clamped
+    }
+
+    pub fn adjust_rate(&self, forward: bool) -> u32 {
+        let current = self.rate_tenths() as i64;
+        let delta = if forward { 1 } else { -1 };
+        let next =
+            (current + delta).clamp(MIN_BOARD_RATE_TENTHS as i64, MAX_BOARD_RATE_TENTHS as i64);
+        self.set_rate_tenths(next as u32)
+    }
+
+    pub fn release(&self) {
+        let _state = self.sync_state.lock().expect("board sync state poisoned");
+        self.released.store(true, Ordering::SeqCst);
+        self.sync_cv.notify_all();
+    }
+
+    fn begin_sync_frame(&self) -> u64 {
+        let mut state = self.sync_state.lock().expect("board sync state poisoned");
+        state.sent += 1;
+        state.sent
+    }
+
+    fn wait_for_render(&self, seq: u64) {
+        let mut state = self.sync_state.lock().expect("board sync state poisoned");
+        while state.rendered < seq && self.sync_enabled() && !self.released.load(Ordering::SeqCst) {
+            let (guard, _) = self
+                .sync_cv
+                .wait_timeout(state, Duration::from_millis(50))
+                .expect("board sync state poisoned");
+            state = guard;
+        }
+    }
+
+    pub fn mark_rendered(&self) {
+        let mut state = self.sync_state.lock().expect("board sync state poisoned");
+        state.rendered = state.sent;
+        self.sync_cv.notify_all();
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metric {
@@ -72,6 +181,9 @@ pub trait Reporter: Send + Sync {
     fn board(&self, snapshot: MatchSnapshot) {
         let _ = snapshot;
     }
+    fn board_control(&self) -> Option<Arc<BoardControl>> {
+        None
+    }
 }
 
 pub struct DiscardReporter;
@@ -101,30 +213,44 @@ pub fn pieces_per_second(pieces: u64, elapsed_ms: u64) -> f64 {
 struct FeaturedBoardState {
     featured: Option<u64>,
     last_emit: Option<Instant>,
+    last_turn: Option<u64>,
 }
 
 pub fn featured_board_observer(
     reporter: Arc<dyn Reporter>,
     interval: Duration,
 ) -> Arc<dyn Fn(MatchSnapshot) + Send + Sync> {
+    let control = reporter.board_control();
     let state = Mutex::new(FeaturedBoardState::default());
     Arc::new(move |snapshot: MatchSnapshot| {
         let now = Instant::now();
-        let emit = {
+        let sync_enabled = control
+            .as_ref()
+            .is_some_and(|control| control.sync_enabled());
+        let wait_seq = {
             let mut state = state.lock().expect("featured board state poisoned");
-            match state.featured {
+            let emit = match state.featured {
                 Some(featured) if featured != snapshot.match_key => return,
                 Some(_) if snapshot.finished => {
                     state.featured = None;
                     state.last_emit = None;
+                    state.last_turn = None;
                     true
                 }
                 Some(_) => {
-                    let ready = state
-                        .last_emit
-                        .is_none_or(|last| now.saturating_duration_since(last) >= interval);
-                    if ready {
+                    let same_turn = state.last_turn == Some(snapshot.turn);
+                    let current_interval = control
+                        .as_ref()
+                        .map(|control| control.interval())
+                        .unwrap_or(interval);
+                    let ready = sync_enabled
+                        || same_turn
+                        || state.last_emit.is_none_or(|last| {
+                            now.saturating_duration_since(last) >= current_interval
+                        });
+                    if ready && !same_turn {
                         state.last_emit = Some(now);
+                        state.last_turn = Some(snapshot.turn);
                     }
                     ready
                 }
@@ -132,12 +258,23 @@ pub fn featured_board_observer(
                 None => {
                     state.featured = Some(snapshot.match_key);
                     state.last_emit = Some(now);
+                    state.last_turn = Some(snapshot.turn);
                     true
                 }
+            };
+            if !emit {
+                return;
             }
-        };
-        if emit {
+            let wait_seq = if sync_enabled && !snapshot.finished {
+                control.as_ref().map(|control| control.begin_sync_frame())
+            } else {
+                None
+            };
             reporter.board(snapshot);
+            wait_seq
+        };
+        if let (Some(control), Some(seq)) = (&control, wait_seq) {
+            control.wait_for_render(seq);
         }
     })
 }
@@ -148,9 +285,12 @@ mod tests {
     use crate::live::PlayerSnapshot;
     use crate::platform::Platform;
     use crate::rules::{Board, Piece};
+    use std::thread;
 
+    #[derive(Default)]
     struct RecordingReporter {
         snapshots: Mutex<Vec<MatchSnapshot>>,
+        control: Option<Arc<BoardControl>>,
     }
 
     impl Reporter for RecordingReporter {
@@ -158,6 +298,9 @@ mod tests {
         fn log(&self, _line: &str) {}
         fn board(&self, snapshot: MatchSnapshot) {
             self.snapshots.lock().unwrap().push(snapshot);
+        }
+        fn board_control(&self) -> Option<Arc<BoardControl>> {
+            self.control.clone()
         }
     }
 
@@ -189,9 +332,7 @@ mod tests {
 
     #[test]
     fn featured_board_sticks_to_one_match_until_finished() {
-        let reporter = Arc::new(RecordingReporter {
-            snapshots: Mutex::new(Vec::new()),
-        });
+        let reporter = Arc::new(RecordingReporter::default());
         let observer = featured_board_observer(reporter.clone(), Duration::from_millis(0));
         observer(snapshot(1, 1, false));
         observer(snapshot(2, 1, false));
@@ -214,9 +355,7 @@ mod tests {
 
     #[test]
     fn featured_board_throttles_featured_updates() {
-        let reporter = Arc::new(RecordingReporter {
-            snapshots: Mutex::new(Vec::new()),
-        });
+        let reporter = Arc::new(RecordingReporter::default());
         let observer = featured_board_observer(reporter.clone(), Duration::from_secs(60));
         observer(snapshot(7, 1, false));
         observer(snapshot(7, 2, false));
@@ -227,5 +366,111 @@ mod tests {
         assert_eq!(snapshots.len(), 2);
         assert_eq!((snapshots[0].turn, snapshots[0].finished), (1, false));
         assert_eq!((snapshots[1].turn, snapshots[1].finished), (4, true));
+    }
+
+    #[test]
+    fn featured_board_rate_counts_turns_not_player_snapshots() {
+        let reporter = Arc::new(RecordingReporter::default());
+        let observer = featured_board_observer(reporter.clone(), Duration::from_secs(60));
+        observer(snapshot(7, 1, false));
+        observer(snapshot(7, 1, false));
+        observer(snapshot(7, 2, false));
+        observer(snapshot(7, 2, false));
+        observer(snapshot(7, 3, true));
+        let turns: Vec<u64> = reporter
+            .snapshots
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|item| item.turn)
+            .collect();
+        assert_eq!(turns, vec![1, 1, 3]);
+    }
+
+    #[test]
+    fn board_control_adjusts_rate_in_tenths_and_clamps() {
+        let control = BoardControl::new();
+        assert!(!control.sync_enabled());
+        assert_eq!(control.rate_tenths(), DEFAULT_BOARD_RATE_TENTHS);
+        assert_eq!(control.rate_per_second(), 3.0);
+        assert_eq!(control.adjust_rate(true), 31);
+        assert_eq!(control.rate_per_second(), 3.1);
+        assert_eq!(control.adjust_rate(false), 30);
+        assert_eq!(control.adjust_rate(false), 29);
+        assert_eq!(control.rate_per_second(), 2.9);
+        assert_eq!(control.set_rate_tenths(0), MIN_BOARD_RATE_TENTHS);
+        assert_eq!(control.rate_per_second(), 0.1);
+        assert_eq!(control.adjust_rate(false), MIN_BOARD_RATE_TENTHS);
+        assert_eq!(control.set_rate_tenths(u32::MAX), MAX_BOARD_RATE_TENTHS);
+        assert_eq!(control.rate_per_second(), 60.0);
+        assert_eq!(control.adjust_rate(true), MAX_BOARD_RATE_TENTHS);
+        assert!(control.toggle_sync());
+        assert!(control.sync_enabled());
+        assert!(!control.toggle_sync());
+        assert!(!control.sync_enabled());
+    }
+
+    #[test]
+    fn featured_board_sync_renders_every_turn_and_waits_for_ack() {
+        let control = Arc::new(BoardControl::new());
+        control.set_sync(true);
+        let reporter = Arc::new(RecordingReporter {
+            control: Some(Arc::clone(&control)),
+            ..RecordingReporter::default()
+        });
+        let observer = featured_board_observer(reporter.clone(), Duration::from_secs(60));
+        let worker_observer = Arc::clone(&observer);
+        let handle = thread::spawn(move || {
+            worker_observer(snapshot(7, 1, false));
+            worker_observer(snapshot(7, 2, false));
+            worker_observer(snapshot(7, 3, true));
+        });
+        let wait_for = |count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while reporter.snapshots.lock().unwrap().len() < count && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(reporter.snapshots.lock().unwrap().len(), count);
+        };
+        wait_for(1);
+        assert!(!handle.is_finished());
+        control.mark_rendered();
+        wait_for(2);
+        assert!(!handle.is_finished());
+        control.mark_rendered();
+        handle.join().unwrap();
+        let turns: Vec<u64> = reporter
+            .snapshots
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|item| item.turn)
+            .collect();
+        assert_eq!(turns, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn releasing_sync_mode_unblocks_waiting_observer() {
+        let control = Arc::new(BoardControl::new());
+        control.set_sync(true);
+        let reporter = Arc::new(RecordingReporter {
+            control: Some(Arc::clone(&control)),
+            ..RecordingReporter::default()
+        });
+        let observer = featured_board_observer(reporter.clone(), Duration::from_secs(60));
+        let worker_observer = Arc::clone(&observer);
+        let handle = thread::spawn(move || {
+            worker_observer(snapshot(9, 1, false));
+            worker_observer(snapshot(9, 2, true));
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while reporter.snapshots.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(reporter.snapshots.lock().unwrap().len(), 1);
+        assert!(!handle.is_finished());
+        control.set_sync(false);
+        handle.join().unwrap();
+        assert_eq!(reporter.snapshots.lock().unwrap().len(), 2);
     }
 }

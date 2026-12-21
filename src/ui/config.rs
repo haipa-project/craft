@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::Platform;
+use crate::progress::{DEFAULT_BOARD_RATE_TENTHS, MAX_BOARD_RATE_TENTHS, MIN_BOARD_RATE_TENTHS};
 
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 pub const CONFIG_DIR_NAME: &str = "haipa-tune";
 pub const CONFIG_FILE_NAME: &str = "tui.json";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:4321";
@@ -20,9 +21,11 @@ pub const DEFAULT_COMPARE_GAMES: u64 = 128;
 pub const DEFAULT_STATE_FILE: &str = "cmaes_state.json";
 pub const DEFAULT_ENGINES_DIR: &str = "engines";
 
+pub const SHARED_FIELD_IDS: &[&str] = &["platform", "iters", "serve", "listen", "reserve", "log"];
+pub const BOARD_FIELD_IDS: &[&str] = &["visible", "sync", "rate"];
+
 pub const TUNE_FIELD_IDS: &[&str] = &[
     "threads",
-    "iters",
     "anchors",
     "matches_per_anchor",
     "promote_cap",
@@ -31,40 +34,26 @@ pub const TUNE_FIELD_IDS: &[&str] = &[
     "position_start",
     "state",
     "anchor_output",
-    "platform",
-    "serve",
-    "listen",
-    "reserve",
-    "log",
 ];
 
-pub const COMPARE_FIELD_IDS: &[&str] = &[
-    "theta_first",
-    "theta_second",
-    "games",
-    "seeds",
-    "iters",
-    "platform",
-    "serve",
-    "listen",
-    "reserve",
-    "log",
-];
+pub const COMPARE_FIELD_IDS: &[&str] = &["theta_first", "theta_second", "games", "seeds"];
 
-pub const CONNECT_FIELD_IDS: &[&str] = &["address", "workers", "reserve", "retries", "log"];
+pub const CONNECT_FIELD_IDS: &[&str] = &["address", "workers", "reserve", "retries"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
+    Shared,
     Tune,
     Connect,
     Compare,
 }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Tune, Page::Connect, Page::Compare];
+    pub const ALL: [Page; 4] = [Page::Tune, Page::Connect, Page::Compare, Page::Shared];
 
     pub const fn as_str(self) -> &'static str {
         match self {
+            Page::Shared => "shared",
             Page::Tune => "tune",
             Page::Compare => "compare",
             Page::Connect => "connect",
@@ -73,6 +62,7 @@ impl Page {
 
     pub const fn field_ids(self) -> &'static [&'static str] {
         match self {
+            Page::Shared => SHARED_FIELD_IDS,
             Page::Tune => TUNE_FIELD_IDS,
             Page::Compare => COMPARE_FIELD_IDS,
             Page::Connect => CONNECT_FIELD_IDS,
@@ -82,9 +72,101 @@ impl Page {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
+pub struct SharedPrefs {
+    pub platform: Platform,
+    pub iters: Option<u64>,
+    pub serve: bool,
+    pub listen: String,
+    pub reserve: Option<usize>,
+    pub log: String,
+}
+
+impl Default for SharedPrefs {
+    fn default() -> Self {
+        Self {
+            platform: Platform::Toj,
+            iters: None,
+            serve: false,
+            listen: DEFAULT_LISTEN.to_string(),
+            reserve: None,
+            log: String::new(),
+        }
+    }
+}
+
+impl SharedPrefs {
+    pub fn validate(&self) -> std::result::Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if let Some(iters) = self.iters {
+            if iters == 0 || iters > 100_000 {
+                errors.push("iters: must be between 1 and 100000".to_string());
+            }
+        }
+        if let Err(message) = validate_host_port(&self.listen) {
+            errors.push(format!("listen: {message}"));
+        }
+        if let Some(reserve) = self.reserve {
+            if reserve == 0 || reserve > crate::connect::MAX_RESERVE {
+                errors.push(format!(
+                    "reserve: must be between 1 and {}",
+                    crate::connect::MAX_RESERVE
+                ));
+            }
+            if !self.serve {
+                errors.push("reserve: requires listen (serve enabled)".to_string());
+            }
+        }
+        finish(errors)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+pub struct BoardPrefs {
+    pub visible: bool,
+    pub sync: bool,
+    pub rate: f64,
+}
+
+impl Default for BoardPrefs {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            sync: false,
+            rate: DEFAULT_BOARD_RATE_TENTHS as f64 / 10.0,
+        }
+    }
+}
+
+impl BoardPrefs {
+    pub fn validate(&self) -> std::result::Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        let tenths = self.rate * 10.0;
+        if !self.rate.is_finite()
+            || self.rate < MIN_BOARD_RATE_TENTHS as f64 / 10.0
+            || self.rate > MAX_BOARD_RATE_TENTHS as f64 / 10.0
+        {
+            errors.push("rate: must be between 0.1 and 60.0 updates/s".to_string());
+        } else if (tenths - tenths.round()).abs() > 1e-6 {
+            errors.push("rate: must be a multiple of 0.1 updates/s".to_string());
+        }
+        finish(errors)
+    }
+
+    pub fn rate_tenths(&self) -> u32 {
+        let raw = if self.rate.is_finite() {
+            (self.rate * 10.0).round()
+        } else {
+            DEFAULT_BOARD_RATE_TENTHS as f64
+        };
+        raw.clamp(MIN_BOARD_RATE_TENTHS as f64, MAX_BOARD_RATE_TENTHS as f64) as u32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct TunePrefs {
     pub threads: Option<usize>,
-    pub iters: Option<u64>,
     pub anchors: usize,
     pub matches_per_anchor: usize,
     pub promote_cap: Option<usize>,
@@ -93,18 +175,12 @@ pub struct TunePrefs {
     pub position_start: f64,
     pub state: String,
     pub anchor_output: String,
-    pub platform: Platform,
-    pub serve: bool,
-    pub listen: String,
-    pub reserve: Option<usize>,
-    pub log: String,
 }
 
 impl Default for TunePrefs {
     fn default() -> Self {
         Self {
             threads: None,
-            iters: None,
             anchors: DEFAULT_ANCHORS,
             matches_per_anchor: DEFAULT_MATCHES_PER_ANCHOR,
             promote_cap: None,
@@ -113,11 +189,6 @@ impl Default for TunePrefs {
             position_start: DEFAULT_POSITION_START,
             state: DEFAULT_STATE_FILE.to_string(),
             anchor_output: String::new(),
-            platform: Platform::Toj,
-            serve: false,
-            listen: DEFAULT_LISTEN.to_string(),
-            reserve: None,
-            log: String::new(),
         }
     }
 }
@@ -128,11 +199,6 @@ impl TunePrefs {
         if let Some(threads) = self.threads {
             if threads == 0 || threads > 256 {
                 errors.push("threads: must be between 1 and 256".to_string());
-            }
-        }
-        if let Some(iters) = self.iters {
-            if iters == 0 || iters > 100_000 {
-                errors.push("iters: must be between 1 and 100000".to_string());
             }
         }
         if self.anchors == 0 {
@@ -156,20 +222,6 @@ impl TunePrefs {
         if self.state.trim().is_empty() {
             errors.push("state: must be a file path".to_string());
         }
-        if let Err(message) = validate_host_port(&self.listen) {
-            errors.push(format!("listen: {message}"));
-        }
-        if let Some(reserve) = self.reserve {
-            if reserve == 0 || reserve > crate::connect::MAX_RESERVE {
-                errors.push(format!(
-                    "reserve: must be between 1 and {}",
-                    crate::connect::MAX_RESERVE
-                ));
-            }
-            if !self.serve {
-                errors.push("reserve: requires listen (serve enabled)".to_string());
-            }
-        }
         finish(errors)
     }
 }
@@ -181,12 +233,6 @@ pub struct ComparePrefs {
     pub theta_second: String,
     pub games: u64,
     pub seeds: String,
-    pub iters: Option<u64>,
-    pub platform: Platform,
-    pub serve: bool,
-    pub listen: String,
-    pub reserve: Option<usize>,
-    pub log: String,
 }
 
 impl Default for ComparePrefs {
@@ -196,12 +242,6 @@ impl Default for ComparePrefs {
             theta_second: "defaults".to_string(),
             games: DEFAULT_COMPARE_GAMES,
             seeds: String::new(),
-            iters: None,
-            platform: Platform::Toj,
-            serve: false,
-            listen: DEFAULT_LISTEN.to_string(),
-            reserve: None,
-            log: String::new(),
         }
     }
 }
@@ -221,25 +261,6 @@ impl ComparePrefs {
         if let Err(message) = parse_seeds(&self.seeds) {
             errors.push(format!("seeds: {message}"));
         }
-        if let Some(iters) = self.iters {
-            if iters == 0 || iters > 100_000 {
-                errors.push("iters: must be between 1 and 100000".to_string());
-            }
-        }
-        if let Err(message) = validate_host_port(&self.listen) {
-            errors.push(format!("listen: {message}"));
-        }
-        if let Some(reserve) = self.reserve {
-            if reserve == 0 || reserve > crate::connect::MAX_RESERVE {
-                errors.push(format!(
-                    "reserve: must be between 1 and {}",
-                    crate::connect::MAX_RESERVE
-                ));
-            }
-            if !self.serve {
-                errors.push("reserve: requires listen (serve enabled)".to_string());
-            }
-        }
         finish(errors)
     }
 }
@@ -251,7 +272,6 @@ pub struct ConnectPrefs {
     pub workers: Option<usize>,
     pub reserve: Option<usize>,
     pub retries: u32,
-    pub log: String,
 }
 
 impl Default for ConnectPrefs {
@@ -261,7 +281,6 @@ impl Default for ConnectPrefs {
             workers: None,
             reserve: None,
             retries: 0,
-            log: String::new(),
         }
     }
 }
@@ -298,6 +317,8 @@ pub struct TuiConfig {
     pub version: u32,
     pub engines_dir: String,
     pub engine: String,
+    pub board: BoardPrefs,
+    pub shared: SharedPrefs,
     pub tune: TunePrefs,
     pub compare: ComparePrefs,
     pub connect: ConnectPrefs,
@@ -309,6 +330,8 @@ impl Default for TuiConfig {
             version: CONFIG_VERSION,
             engines_dir: DEFAULT_ENGINES_DIR.to_string(),
             engine: String::new(),
+            board: BoardPrefs::default(),
+            shared: SharedPrefs::default(),
             tune: TunePrefs::default(),
             compare: ComparePrefs::default(),
             connect: ConnectPrefs::default(),
@@ -329,6 +352,8 @@ impl TuiConfig {
             errors.push("engines_dir: must be a directory path".to_string());
         }
         for (page, result) in [
+            ("board", self.board.validate()),
+            ("shared", self.shared.validate()),
             ("tune", self.tune.validate()),
             ("compare", self.compare.validate()),
             ("connect", self.connect.validate()),
@@ -482,7 +507,7 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         config: TuiConfig::default(),
         warning: Some(message),
     };
-    let value: Value = match serde_json::from_slice(&data) {
+    let mut value: Value = match serde_json::from_slice(&data) {
         Ok(value) => value,
         Err(error) => {
             return Ok(fallback(format!(
@@ -491,14 +516,11 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
             )));
         }
     };
-    let object = match value.as_object() {
-        Some(object) => object,
-        None => {
-            return Ok(fallback(format!(
-                "ignoring malformed TUI preferences at {}: expected a JSON object; using defaults and leaving the file unchanged",
-                path.display()
-            )));
-        }
+    let Some(object) = value.as_object() else {
+        return Ok(fallback(format!(
+            "ignoring malformed TUI preferences at {}: expected a JSON object; using defaults and leaving the file unchanged",
+            path.display()
+        )));
     };
     let version = match object.get("version") {
         None => 0u32,
@@ -524,6 +546,10 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
             path.display()
         )));
     }
+    if version < CONFIG_VERSION {
+        migrate_legacy_config(&mut value);
+    }
+    let object = value.as_object().expect("value was checked as an object");
     let mut warnings = Vec::new();
     let mut unknown = Vec::new();
     collect_unknown(
@@ -532,6 +558,8 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
             "version",
             "engines_dir",
             "engine",
+            "board",
+            "shared",
             "tune",
             "compare",
             "connect",
@@ -539,6 +567,9 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         "",
         &mut unknown,
     );
+    if let Some(board_object) = object.get("board").and_then(Value::as_object) {
+        collect_unknown(board_object, BOARD_FIELD_IDS, "board", &mut unknown);
+    }
     for page in Page::ALL {
         if let Some(page_object) = object.get(page.as_str()).and_then(Value::as_object) {
             collect_unknown(page_object, page.field_ids(), page.as_str(), &mut unknown);
@@ -580,6 +611,111 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         Some(warnings.join("; "))
     };
     Ok(LoadedConfig { config, warning })
+}
+
+fn migrate_legacy_config(value: &mut Value) {
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    let tune = root
+        .get("tune")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let compare = root
+        .get("compare")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let connect = root
+        .get("connect")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut shared = serde_json::Map::new();
+    shared.insert(
+        "platform".to_string(),
+        Value::String(legacy_choice_str(
+            &tune,
+            &compare,
+            "platform",
+            Platform::Toj.as_str(),
+        )),
+    );
+    shared.insert(
+        "iters".to_string(),
+        legacy_choice_non_null(&tune, &compare, "iters"),
+    );
+    let serve = tune.get("serve").and_then(Value::as_bool).unwrap_or(false)
+        || compare
+            .get("serve")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    shared.insert("serve".to_string(), Value::Bool(serve));
+    shared.insert(
+        "listen".to_string(),
+        Value::String(legacy_choice_str(&tune, &compare, "listen", DEFAULT_LISTEN)),
+    );
+    shared.insert(
+        "reserve".to_string(),
+        legacy_choice_non_null(&tune, &compare, "reserve"),
+    );
+    let log = legacy_choice_str(&tune, &compare, "log", "");
+    let log = if log.is_empty() {
+        connect
+            .get("log")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        log
+    };
+    shared.insert("log".to_string(), Value::String(log));
+    for section in ["tune", "compare"] {
+        if let Some(object) = root.get_mut(section).and_then(Value::as_object_mut) {
+            for key in SHARED_FIELD_IDS {
+                object.remove(*key);
+            }
+        }
+    }
+    if let Some(object) = root.get_mut("connect").and_then(Value::as_object_mut) {
+        object.remove("log");
+    }
+    root.insert("shared".to_string(), Value::Object(shared));
+    root.insert("version".to_string(), Value::from(CONFIG_VERSION));
+}
+
+fn legacy_choice_str(
+    primary: &serde_json::Map<String, Value>,
+    secondary: &serde_json::Map<String, Value>,
+    key: &str,
+    default: &str,
+) -> String {
+    let primary_value = primary.get(key).and_then(Value::as_str);
+    let secondary_value = secondary.get(key).and_then(Value::as_str);
+    if let Some(value) = primary_value.filter(|value| *value != default) {
+        return value.to_string();
+    }
+    if let Some(value) = secondary_value.filter(|value| *value != default) {
+        return value.to_string();
+    }
+    primary_value
+        .or(secondary_value)
+        .unwrap_or(default)
+        .to_string()
+}
+
+fn legacy_choice_non_null(
+    primary: &serde_json::Map<String, Value>,
+    secondary: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Value {
+    primary
+        .get(key)
+        .filter(|value| !value.is_null())
+        .or_else(|| secondary.get(key).filter(|value| !value.is_null()))
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 fn collect_unknown(
@@ -700,19 +836,31 @@ mod tests {
         assert!(config.validate().is_ok());
         assert_eq!(config.engines_dir, DEFAULT_ENGINES_DIR);
         assert!(config.engine.is_empty());
-        assert_eq!(Page::ALL, [Page::Tune, Page::Connect, Page::Compare]);
+        assert_eq!(
+            Page::ALL,
+            [Page::Tune, Page::Connect, Page::Compare, Page::Shared]
+        );
         assert_eq!(config.tune.anchors, DEFAULT_ANCHORS);
         assert_eq!(config.tune.matches_per_anchor, DEFAULT_MATCHES_PER_ANCHOR);
         assert_eq!(config.tune.position_start, DEFAULT_POSITION_START);
-        assert_eq!(config.tune.platform, Platform::Toj);
+        assert_eq!(config.board, BoardPrefs::default());
+        assert!(config.board.visible);
+        assert!(!config.board.sync);
+        assert_eq!(config.board.rate, 3.0);
+        assert_eq!(config.shared.platform, Platform::Toj);
+        assert_eq!(config.shared.listen, DEFAULT_LISTEN);
         assert_eq!(config.compare.games, DEFAULT_COMPARE_GAMES);
         assert_eq!(config.connect.address, DEFAULT_LISTEN);
+        assert_eq!(Page::Shared.field_ids(), SHARED_FIELD_IDS);
         assert_eq!(Page::Tune.field_ids(), TUNE_FIELD_IDS);
         assert_eq!(Page::Compare.field_ids(), COMPARE_FIELD_IDS);
         assert_eq!(Page::Connect.field_ids(), CONNECT_FIELD_IDS);
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["engines_dir"], DEFAULT_ENGINES_DIR);
         assert_eq!(value["engine"], "");
+        assert_eq!(value["board"]["visible"], true);
+        assert_eq!(value["board"]["sync"], false);
+        assert_eq!(value["board"]["rate"], 3.0);
         for page in Page::ALL {
             for id in page.field_ids() {
                 assert!(
@@ -751,16 +899,21 @@ mod tests {
             engine: "haipa_engine_v2".to_string(),
             ..TuiConfig::default()
         };
-        config.tune.platform = Platform::Io;
-        config.tune.iters = Some(250);
+        config.board = BoardPrefs {
+            visible: false,
+            sync: true,
+            rate: 17.5,
+        };
+        config.shared.platform = Platform::Io;
+        config.shared.iters = Some(250);
+        config.shared.serve = true;
+        config.shared.listen = "0.0.0.0:4400".to_string();
+        config.shared.log = "shared.log".to_string();
         config.tune.anchors = 12;
         config.tune.position_start = 0.45;
-        config.tune.serve = true;
-        config.tune.listen = "0.0.0.0:4400".to_string();
         config.compare.games = 64;
         config.compare.seeds = "11,12".to_string();
         config.compare.theta_first = "a.bin".to_string();
-        config.compare.serve = true;
         config.connect.address = "10.0.0.5:4321".to_string();
         config.connect.workers = Some(4);
         config.connect.retries = 3;
@@ -778,6 +931,10 @@ mod tests {
         assert!(raw.contains("\"matches_per_anchor\""));
         assert!(raw.contains("\"engines_dir\": \"/opt/haipa-engines\""));
         assert!(raw.contains("\"engine\": \"haipa_engine_v2\""));
+        assert!(raw.contains("\"board\""));
+        assert!(raw.contains("\"rate\": 17.5"));
+        assert!(raw.contains("\"shared\""));
+        assert!(raw.contains("\"log\": \"shared.log\""));
     }
 
     #[cfg(unix)]
@@ -858,6 +1015,62 @@ mod tests {
     }
 
     #[test]
+    fn version_one_preferences_migrate_duplicate_fields_into_shared() {
+        let (_dir, path) = temp_path();
+        let legacy = r#"{
+            "version": 1,
+            "engines_dir": "engines/x",
+            "tune": {
+                "platform": "toj",
+                "iters": null,
+                "serve": false,
+                "listen": "127.0.0.1:4321",
+                "reserve": null,
+                "log": "",
+                "threads": 3,
+                "anchors": 6
+            },
+            "compare": {
+                "platform": "botris",
+                "iters": 250,
+                "serve": true,
+                "listen": "0.0.0.0:4500",
+                "reserve": 4,
+                "log": "compare.log",
+                "games": 32,
+                "seeds": "7"
+            },
+            "connect": {
+                "address": "10.0.0.1:4321",
+                "workers": 2,
+                "log": "connect.log"
+            }
+        }"#;
+        fs::write(&path, legacy).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("version 1"), "{warning}");
+        assert_eq!(loaded.config.engines_dir, "engines/x");
+        assert_eq!(loaded.config.shared.platform, Platform::Botris);
+        assert_eq!(loaded.config.shared.iters, Some(250));
+        assert!(loaded.config.shared.serve);
+        assert_eq!(loaded.config.shared.listen, "0.0.0.0:4500");
+        assert_eq!(loaded.config.shared.reserve, Some(4));
+        assert_eq!(loaded.config.shared.log, "compare.log");
+        assert_eq!(loaded.config.tune.threads, Some(3));
+        assert_eq!(loaded.config.tune.anchors, 6);
+        assert_eq!(loaded.config.compare.games, 32);
+        assert_eq!(loaded.config.compare.seeds, "7");
+        assert_eq!(loaded.config.connect.address, "10.0.0.1:4321");
+        assert_eq!(loaded.config.connect.workers, Some(2));
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        save_config_to(&path, &loaded.config).unwrap();
+        let reloaded = load_config_from(&path).unwrap();
+        assert!(reloaded.warning.is_none(), "{:?}", reloaded.warning);
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
     fn unknown_fields_warn_and_are_not_persisted() {
         let (_dir, path) = temp_path();
         let raw = "{\"version\":1,\"tune\":{\"anchors\":3,\"future_setting\":true,\"token\":\"secret-value\"},\"compare\":{\"games\":32,\"room_key\":\"abc\"},\"secret_top\":\"topsecret\"}";
@@ -883,16 +1096,60 @@ mod tests {
     }
 
     #[test]
+    fn board_preferences_load_defaults_and_reject_invalid_rates() {
+        let (_dir, path) = temp_path();
+        fs::write(&path, "{\"version\":2,\"tune\":{\"anchors\":3}}").unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(loaded.config.board, BoardPrefs::default());
+        fs::write(
+            &path,
+            "{\"version\":2,\"board\":{\"visible\":false,\"sync\":true,\"rate\":12.3}}",
+        )
+        .unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(
+            loaded.config.board,
+            BoardPrefs {
+                visible: false,
+                sync: true,
+                rate: 12.3
+            }
+        );
+        fs::write(
+            &path,
+            "{\"version\":2,\"board\":{\"visible\":true,\"sync\":false,\"rate\":30.05,\"extra\":1}}",
+        )
+        .unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("board.rate"), "{warning}");
+        assert!(warning.contains("board.extra"), "{warning}");
+        for rate in [0.0, -1.0, 60.1, f64::NAN, 30.05] {
+            let prefs = BoardPrefs {
+                rate,
+                ..BoardPrefs::default()
+            };
+            let errors = prefs.validate().unwrap_err();
+            assert!(
+                errors.iter().any(|error| error.starts_with("rate:")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
     fn engine_preferences_load_from_top_level_and_are_validated() {
         let (_dir, path) = temp_path();
-        let legacy = "{\"version\":1,\"tune\":{\"anchors\":3}}";
+        let legacy = "{\"version\":2,\"tune\":{\"anchors\":3}}";
         fs::write(&path, legacy).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(loaded.config.engines_dir, DEFAULT_ENGINES_DIR);
         assert!(loaded.config.engine.is_empty());
         let selected =
-            "{\"version\":1,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
+            "{\"version\":2,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
         fs::write(&path, selected).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
@@ -948,9 +1205,9 @@ mod tests {
         config.tune.matches_per_anchor = 0;
         config.tune.position_start = f64::NAN;
         config.tune.state.clear();
+        config.shared.listen = "nope".to_string();
         config.compare.games = 0;
         config.compare.seeds = "1,two".to_string();
-        config.compare.listen = "nope".to_string();
         config.connect.address = "host:notaport".to_string();
         config.connect.workers = Some(0);
         config.connect.reserve = Some(0);
@@ -960,9 +1217,9 @@ mod tests {
             "tune.matches_per_anchor",
             "tune.position_start",
             "tune.state",
+            "shared.listen",
             "compare.games",
             "compare.seeds",
-            "compare.listen",
             "connect.address",
             "connect.workers",
             "connect.reserve",

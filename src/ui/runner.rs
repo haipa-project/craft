@@ -9,10 +9,12 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::DefaultTerminal;
 
 use crate::live::MatchSnapshot;
-use crate::progress::{Reporter, Snapshot};
+use crate::progress::{BoardControl, Reporter, Snapshot};
+use crate::ui::config::TuiConfig;
 use crate::ui::operation::{render_operation, OperationState};
 
 const TICK: Duration = Duration::from_millis(33);
+const SYNC_POLL: Duration = Duration::from_millis(4);
 
 pub(crate) enum UiMessage {
     Snapshot(Box<Snapshot>),
@@ -22,11 +24,15 @@ pub(crate) enum UiMessage {
 
 struct ChannelReporter {
     sender: Sender<UiMessage>,
+    board_control: Arc<BoardControl>,
 }
 
 impl ChannelReporter {
-    fn new(sender: Sender<UiMessage>) -> Self {
-        Self { sender }
+    fn new(sender: Sender<UiMessage>, board_control: Arc<BoardControl>) -> Self {
+        Self {
+            sender,
+            board_control,
+        }
     }
 
     fn send(&self, message: UiMessage) {
@@ -34,9 +40,16 @@ impl ChannelReporter {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn channel_reporter() -> (Arc<dyn Reporter>, Receiver<UiMessage>) {
+    channel_reporter_with_control(Arc::new(BoardControl::default()))
+}
+
+pub(crate) fn channel_reporter_with_control(
+    board_control: Arc<BoardControl>,
+) -> (Arc<dyn Reporter>, Receiver<UiMessage>) {
     let (sender, receiver) = mpsc::channel();
-    let reporter: Arc<dyn Reporter> = Arc::new(ChannelReporter::new(sender));
+    let reporter: Arc<dyn Reporter> = Arc::new(ChannelReporter::new(sender, board_control));
     (reporter, receiver)
 }
 
@@ -52,6 +65,10 @@ impl Reporter for ChannelReporter {
     fn board(&self, snapshot: MatchSnapshot) {
         self.send(UiMessage::Board(Box::new(snapshot)));
     }
+
+    fn board_control(&self) -> Option<Arc<BoardControl>> {
+        Some(Arc::clone(&self.board_control))
+    }
 }
 
 pub fn run_operation_tui<F>(title: impl Into<String>, start: F) -> Result<()>
@@ -59,8 +76,23 @@ where
     F: FnOnce(Arc<dyn Reporter>, Arc<AtomicBool>) -> Result<()> + Send + 'static,
 {
     let title = title.into();
+    let (config, config_warning) = match TuiConfig::load() {
+        Ok(loaded) => (loaded.config, loaded.warning),
+        Err(error) => (
+            TuiConfig::default(),
+            Some(format!("cannot load preferences: {error:#}")),
+        ),
+    };
+    let board_control = Arc::new(BoardControl::default());
     let mut terminal = ratatui::try_init().context("cannot initialize terminal")?;
-    let result = run_session(&mut terminal, &title, start);
+    let result = run_session(
+        &mut terminal,
+        &title,
+        board_control,
+        config,
+        config_warning,
+        start,
+    );
     let restore = ratatui::try_restore();
     match (result, restore) {
         (Err(error), _) => Err(error),
@@ -69,11 +101,23 @@ where
     }
 }
 
-fn run_session<F>(terminal: &mut DefaultTerminal, title: &str, start: F) -> Result<()>
+fn run_session<F>(
+    terminal: &mut DefaultTerminal,
+    title: &str,
+    board_control: Arc<BoardControl>,
+    mut config: TuiConfig,
+    config_warning: Option<String>,
+    start: F,
+) -> Result<()>
 where
     F: FnOnce(Arc<dyn Reporter>, Arc<AtomicBool>) -> Result<()> + Send + 'static,
 {
-    let (reporter, receiver) = channel_reporter();
+    let mut state = OperationState::new(title).with_board_control(Arc::clone(&board_control));
+    state.apply_board_prefs(&config.board);
+    if let Some(warning) = config_warning {
+        state.apply_log(&format!("warning: {warning}"));
+    }
+    let (reporter, receiver) = channel_reporter_with_control(Arc::clone(&board_control));
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = Arc::clone(&cancel);
     let handle = thread::Builder::new()
@@ -81,11 +125,12 @@ where
         .spawn(move || start(reporter, worker_cancel))
         .context("cannot spawn operation thread")?;
     let mut handle = Some(handle);
-    let mut state = OperationState::new(title);
+    let mut board_prefs_dirty = false;
     let mut outcome: Option<Result<()>> = None;
     let mut running = true;
+    let mut redraw = true;
     loop {
-        drain_messages(&receiver, &mut state);
+        let mut changed = drain_messages(&receiver, &mut state);
         if running {
             let finished = handle.as_ref().is_some_and(JoinHandle::is_finished);
             if finished {
@@ -96,68 +141,135 @@ where
                 finalize(&mut state, &result);
                 outcome = Some(result);
                 running = false;
+                changed = true;
             }
         }
-        terminal
-            .draw(|frame| render_operation(frame, frame.area(), &state))
-            .context("cannot draw operation view")?;
-        if !running {
-            if event::poll(TICK).context("cannot poll terminal events")? {
-                if let Event::Key(key) = event::read().context("cannot read terminal event")? {
-                    if is_key_press(&key) {
-                        if is_board_key(&key) {
-                            state.toggle_board();
-                        } else if is_close_key(&key) {
-                            break;
-                        }
-                    }
-                }
+        if state.prepare_frame() {
+            changed = true;
+        }
+        if redraw || changed {
+            terminal
+                .draw(|frame| render_operation(frame, frame.area(), &state))
+                .context("cannot draw operation view")?;
+            state.finish_frame();
+            redraw = false;
+        }
+        let timeout = operation_poll_timeout(&state, running);
+        if !event::poll(timeout).context("cannot poll terminal events")? {
+            if board_prefs_dirty {
+                persist_board_preferences(&config, &mut state);
+                board_prefs_dirty = false;
             }
             continue;
         }
-        if event::poll(TICK).context("cannot poll terminal events")? {
-            match event::read().context("cannot read terminal event")? {
-                Event::Key(key) if is_key_press(&key) => {
-                    if is_cancel_key(&key) {
-                        cancel.store(true, Ordering::SeqCst);
-                        let mut snapshot = state.snapshot().clone();
-                        snapshot.state = "stopping".to_string();
-                        snapshot.message = "stopping operation...".to_string();
-                        state.apply_snapshot(snapshot);
-                        let _ =
-                            terminal.draw(|frame| render_operation(frame, frame.area(), &state));
-                        if let Some(worker) = handle.take() {
-                            let _ = join_worker(worker);
-                        }
-                        return Err(anyhow!("operation interrupted"));
-                    }
-                    if key.code == KeyCode::Tab {
-                        state.toggle_pane();
-                    }
-                    if is_board_key(&key) {
-                        state.toggle_board();
-                    }
+        let event = event::read().context("cannot read terminal event")?;
+        redraw = true;
+        let Event::Key(key) = event else {
+            continue;
+        };
+        if !is_key_press(&key) {
+            continue;
+        }
+        if !running {
+            if handle_board_control(&mut state, &key) {
+                if update_board_preferences(&mut config, &state) {
+                    board_prefs_dirty = true;
                 }
-                Event::Key(_)
-                | Event::Resize(_, _)
-                | Event::Mouse(_)
-                | Event::FocusGained
-                | Event::FocusLost
-                | Event::Paste(_) => {}
+                if board_prefs_dirty && key.kind != KeyEventKind::Repeat {
+                    persist_board_preferences(&config, &mut state);
+                    board_prefs_dirty = false;
+                }
+                continue;
+            }
+            if is_close_key(&key) {
+                if board_prefs_dirty {
+                    persist_board_preferences(&config, &mut state);
+                    board_prefs_dirty = false;
+                }
+                break;
+            }
+            continue;
+        }
+        if is_cancel_key(&key) {
+            if board_prefs_dirty {
+                persist_board_preferences(&config, &mut state);
+            }
+            cancel.store(true, Ordering::SeqCst);
+            state.board_control().release();
+            let mut snapshot = state.snapshot().clone();
+            snapshot.state = "stopping".to_string();
+            snapshot.message = "stopping operation...".to_string();
+            state.apply_snapshot(snapshot);
+            let _ = terminal.draw(|frame| render_operation(frame, frame.area(), &state));
+            if let Some(worker) = handle.take() {
+                let _ = join_worker(worker);
+            }
+            return Err(anyhow!("operation interrupted"));
+        }
+        if key.code == KeyCode::Tab {
+            state.toggle_pane();
+            continue;
+        }
+        if handle_board_control(&mut state, &key) {
+            if update_board_preferences(&mut config, &state) {
+                board_prefs_dirty = true;
+            }
+            if board_prefs_dirty && key.kind != KeyEventKind::Repeat {
+                persist_board_preferences(&config, &mut state);
+                board_prefs_dirty = false;
             }
         }
+    }
+    if board_prefs_dirty {
+        persist_board_preferences(&config, &mut state);
     }
     outcome.unwrap_or(Ok(()))
 }
 
-pub(crate) fn drain_messages(receiver: &Receiver<UiMessage>, state: &mut OperationState) {
+pub(crate) fn update_board_preferences(config: &mut TuiConfig, state: &OperationState) -> bool {
+    let prefs = state.board_prefs();
+    if config.board.visible == prefs.visible
+        && config.board.sync == prefs.sync
+        && config.board.rate_tenths() == prefs.rate_tenths()
+    {
+        return false;
+    }
+    config.board = prefs;
+    true
+}
+
+pub(crate) fn persist_board_preferences(config: &TuiConfig, state: &mut OperationState) {
+    if let Err(error) = config.save() {
+        state.apply_log(&format!("error: cannot save preferences: {error:#}"));
+    }
+}
+
+pub(crate) fn operation_poll_timeout(state: &OperationState, running: bool) -> Duration {
+    if let Some(delay) = state.board_frame_delay() {
+        return delay.min(TICK);
+    }
+    if !running {
+        return TICK;
+    }
+    if state.board_sync_active() {
+        return SYNC_POLL;
+    }
+    (state.board_interval() / 2)
+        .max(Duration::from_millis(1))
+        .min(TICK)
+}
+
+pub(crate) fn drain_messages(receiver: &Receiver<UiMessage>, state: &mut OperationState) -> bool {
+    let mut changed = false;
     while let Ok(message) = receiver.try_recv() {
         match message {
             UiMessage::Snapshot(snapshot) => state.apply_snapshot(*snapshot),
             UiMessage::Log(line) => state.apply_log(&line),
             UiMessage::Board(snapshot) => state.apply_board(*snapshot),
         }
+        changed = true;
     }
+    changed
 }
 
 fn join_worker(worker: JoinHandle<Result<()>>) -> Result<()> {
@@ -215,6 +327,34 @@ fn is_board_key(key: &KeyEvent) -> bool {
         && !key.modifiers.contains(KeyModifiers::ALT)
 }
 
+fn is_board_sync_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+}
+
+fn is_board_rate_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Left | KeyCode::Right)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+}
+
+pub(crate) fn handle_board_control(state: &mut OperationState, key: &KeyEvent) -> bool {
+    if is_board_key(key) {
+        state.toggle_board();
+        return true;
+    }
+    if is_board_sync_key(key) {
+        state.toggle_board_sync();
+        return true;
+    }
+    if is_board_rate_key(key) {
+        state.adjust_board_rate(key.code == KeyCode::Right);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +391,7 @@ mod tests {
     #[test]
     fn channel_reporter_forwards_snapshot_log_and_board() {
         let (sender, receiver) = mpsc::channel();
-        let reporter = ChannelReporter::new(sender);
+        let reporter = ChannelReporter::new(sender, Arc::new(BoardControl::default()));
         reporter.update(Snapshot::new("tune"));
         reporter.log("hello");
         reporter.board(sample_board());
@@ -291,6 +431,44 @@ mod tests {
         let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
         assert!(is_board_key(&board));
         assert!(!is_board_key(&ctrl_b));
+    }
+
+    #[test]
+    fn board_preferences_extract_from_operation_state() {
+        let mut config = TuiConfig::default();
+        let mut state = OperationState::new("run");
+        assert!(!update_board_preferences(&mut config, &state));
+        state.toggle_board();
+        state.toggle_board_sync();
+        state.adjust_board_rate(true);
+        assert!(update_board_preferences(&mut config, &state));
+        assert!(!config.board.visible);
+        assert!(config.board.sync);
+        assert_eq!(config.board.rate, 3.1);
+        assert!(!update_board_preferences(&mut config, &state));
+        state.apply_board_prefs(&config.board);
+        assert!(!state.board_enabled());
+        assert!(state.board_sync_enabled());
+        assert_eq!(state.board_rate_per_second(), 3.1);
+    }
+
+    #[test]
+    fn board_control_keys_toggle_sync_and_adjust_rate() {
+        let mut state = OperationState::new("run");
+        let sync = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(handle_board_control(&mut state, &sync));
+        assert!(state.board_sync_enabled());
+        assert!(!handle_board_control(&mut state, &ctrl_s));
+        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
+        assert!(handle_board_control(&mut state, &right));
+        assert_eq!(state.board_rate_per_second(), 3.1);
+        assert!(handle_board_control(&mut state, &left));
+        assert_eq!(state.board_rate_per_second(), 3.0);
+        let board = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE);
+        assert!(handle_board_control(&mut state, &board));
+        assert!(!state.board_enabled());
     }
 
     #[test]

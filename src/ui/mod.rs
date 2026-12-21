@@ -13,10 +13,11 @@ pub use board::{
 pub use config::{
     config_dir, config_path, load_config, load_config_from, parse_f64, parse_optional_u64,
     parse_optional_usize, parse_seeds, resolve_config_dir, save_config, save_config_to,
-    validate_host_port, ComparePrefs, ConnectPrefs, LoadedConfig, Page, TuiConfig, TunePrefs,
-    COMPARE_FIELD_IDS, CONFIG_DIR_NAME, CONFIG_FILE_NAME, CONFIG_VERSION, CONNECT_FIELD_IDS,
-    DEFAULT_ANCHORS, DEFAULT_COMPARE_GAMES, DEFAULT_LISTEN, DEFAULT_MATCHES_PER_ANCHOR,
-    DEFAULT_POSITION_START, DEFAULT_STATE_FILE, TUNE_FIELD_IDS,
+    validate_host_port, BoardPrefs, ComparePrefs, ConnectPrefs, LoadedConfig, Page, SharedPrefs,
+    TuiConfig, TunePrefs, BOARD_FIELD_IDS, COMPARE_FIELD_IDS, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
+    CONFIG_VERSION, CONNECT_FIELD_IDS, DEFAULT_ANCHORS, DEFAULT_COMPARE_GAMES, DEFAULT_LISTEN,
+    DEFAULT_MATCHES_PER_ANCHOR, DEFAULT_POSITION_START, DEFAULT_STATE_FILE, SHARED_FIELD_IDS,
+    TUNE_FIELD_IDS,
 };
 pub use operation::{
     render_operation, LogRing, OperationPane, OperationState, DEFAULT_LOG_CAPACITY,
