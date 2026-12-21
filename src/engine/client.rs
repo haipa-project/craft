@@ -235,3 +235,43 @@ impl Drop for EngineClient {
         let _ = self.child.wait();
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script_engine(body: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fake_engine");
+        fs::write(&path, format!("#!/bin/sh\nread line\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn handshake_errors_report_binary_path_and_engine_error_code() {
+        let (_dir, path) = script_engine(
+            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 1, received 2\"}}'",
+        );
+        let error = EngineClient::spawn(&path).err().expect("spawn must fail");
+        let rendered = format!("{error:#}");
+        assert!(rendered.contains(&path.display().to_string()), "{rendered}");
+        assert!(rendered.contains("unsupported_version"), "{rendered}");
+        assert!(rendered.contains("command handshake"), "{rendered}");
+    }
+
+    #[test]
+    fn response_with_both_data_and_error_is_rejected() {
+        let (_dir, path) = script_engine(
+            "printf '%s\\n' '{\"data\":{},\"error\":{\"code\":\"invalid_request\",\"message\":\"both\"}}'",
+        );
+        let error = EngineClient::spawn(&path).err().expect("spawn must fail");
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("contains both data and error"),
+            "{rendered}"
+        );
+    }
+}
