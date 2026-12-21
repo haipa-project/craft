@@ -238,7 +238,7 @@ const SHARED_FIELDS: &[FieldDef] = &[
         "budget",
         "Budget",
         FieldKind::OptionalInteger,
-        "Search budget per move; beam width is budget + 1. Higher is slower.",
+        "Search iteration budget per move. Higher values search more and are slower.",
     ),
     field(
         "serve",
