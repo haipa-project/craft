@@ -24,12 +24,11 @@ pub enum Seat {
 #[serde(default)]
 pub struct MatchOptions {
     pub moves: u64,
-    #[serde(alias = "iters")]
     pub budget: u64,
     pub maxdepth: u64,
-    #[serde(alias = "iters_first", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_first: Option<u64>,
-    #[serde(alias = "iters_second", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_second: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maxdepth_first: Option<u64>,
@@ -476,21 +475,11 @@ mod tests {
         assert_eq!(encoded["budget"], 200);
         assert_eq!(encoded["sigma_first"], 4.16);
         assert!(encoded.get("sigma_second").is_none());
-        assert!(encoded.get("iters").is_none());
         let decoded: MatchOptions = serde_json::from_value(
             serde_json::json!({"budget": 200, "sigma_first": 4.16, "tt_bits_second": 15}),
         )
         .unwrap();
         assert_eq!(decoded, options);
-        let legacy: MatchOptions = serde_json::from_value(serde_json::json!({
-            "iters": 180,
-            "iters_first": 160,
-            "iters_second": 140
-        }))
-        .unwrap();
-        assert_eq!(legacy.budget, 180);
-        assert_eq!(legacy.budget_first, Some(160));
-        assert_eq!(legacy.budget_second, Some(140));
     }
 
     #[test]

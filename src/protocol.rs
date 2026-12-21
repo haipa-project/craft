@@ -255,7 +255,6 @@ mod tests {
         };
         let value = serde_json::to_value(&options).unwrap();
         assert_eq!(value["budget"], 100);
-        assert!(value.get("iters").is_none());
         let defaults = SearchDefaults {
             budget: 100,
             maxdepth: 6,
@@ -266,7 +265,6 @@ mod tests {
         };
         let value = serde_json::to_value(&defaults).unwrap();
         assert_eq!(value["budget"], 100);
-        assert!(value.get("iters").is_none());
         let decoded: SeatOptions = serde_json::from_value(serde_json::json!({
             "budget": 42,
             "maxdepth": 6,

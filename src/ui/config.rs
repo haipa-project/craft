@@ -84,7 +84,6 @@ impl Page {
 #[serde(default, rename_all = "snake_case")]
 pub struct SharedPrefs {
     pub platform: Platform,
-    #[serde(alias = "iters")]
     pub budget: Option<u64>,
     pub serve: bool,
     pub listen: String,
@@ -601,13 +600,7 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     }
     for page in Page::ALL {
         if let Some(page_object) = object.get(page.as_str()).and_then(Value::as_object) {
-            if page == Page::Shared {
-                let mut known = page.field_ids().to_vec();
-                known.push("iters");
-                collect_unknown(page_object, &known, page.as_str(), &mut unknown);
-            } else {
-                collect_unknown(page_object, page.field_ids(), page.as_str(), &mut unknown);
-            }
+            collect_unknown(page_object, page.field_ids(), page.as_str(), &mut unknown);
         }
     }
     if !unknown.is_empty() {
@@ -677,13 +670,10 @@ fn migrate_legacy_config(value: &mut Value) {
             Platform::Toj.as_str(),
         )),
     );
-    let budget = legacy_choice_non_null(&tune, &compare, "budget");
-    let budget = if budget.is_null() {
-        legacy_choice_non_null(&tune, &compare, "iters")
-    } else {
-        budget
-    };
-    shared.insert("budget".to_string(), budget);
+    shared.insert(
+        "budget".to_string(),
+        legacy_choice_non_null(&tune, &compare, "budget"),
+    );
     let serve = tune.get("serve").and_then(Value::as_bool).unwrap_or(false)
         || compare
             .get("serve")
@@ -714,7 +704,6 @@ fn migrate_legacy_config(value: &mut Value) {
             for key in SHARED_FIELD_IDS {
                 object.remove(*key);
             }
-            object.remove("iters");
         }
     }
     if let Some(object) = root.get_mut("connect").and_then(Value::as_object_mut) {
@@ -1141,23 +1130,6 @@ mod tests {
         assert!(!saved.contains("room_key"), "{saved}");
         assert!(!saved.contains("future_setting"), "{saved}");
         assert!(!saved.contains("topsecret"), "{saved}");
-    }
-
-    #[test]
-    fn shared_budget_accepts_legacy_iters_field_and_saves_budget() {
-        let (_dir, path) = temp_path();
-        fs::write(
-            &path,
-            "{\"version\":2,\"shared\":{\"platform\":\"botris\",\"iters\":250}}",
-        )
-        .unwrap();
-        let loaded = load_config_from(&path).unwrap();
-        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
-        assert_eq!(loaded.config.shared.platform, Platform::Botris);
-        assert_eq!(loaded.config.shared.budget, Some(250));
-        let saved = serde_json::to_value(&loaded.config).unwrap();
-        assert_eq!(saved["shared"]["budget"], 250);
-        assert!(saved["shared"].get("iters").is_none());
     }
 
     #[test]
