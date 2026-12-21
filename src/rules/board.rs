@@ -1,4 +1,4 @@
-use crate::rules::piece::Piece;
+use crate::rules::piece::{piece_shape_valid, Piece};
 
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 24;
@@ -73,6 +73,12 @@ impl Board {
     pub fn place_cells(&mut self, piece: Piece, cells: &[[i32; 2]]) -> Result<usize, String> {
         if cells.len() != 4 {
             return Err(format!("placement needs 4 cells, got {}", cells.len()));
+        }
+        if !piece_shape_valid(piece, cells) {
+            return Err(format!(
+                "placement cells do not form piece {}",
+                piece.name()
+            ));
         }
         for cell in cells {
             let (x, y) = (cell[0], cell[1]);
@@ -181,6 +187,21 @@ mod tests {
         assert!(board
             .place_cells(Piece::O, &[[9, 0], [10, 0], [9, 1], [10, 1]])
             .is_err());
+    }
+
+    #[test]
+    fn placement_rejects_invalid_piece_shape() {
+        let mut board = Board::new();
+        let err = board
+            .place_cells(Piece::T, &[[0, 0], [1, 0], [2, 0], [3, 0]])
+            .unwrap_err();
+        assert!(err.contains("form piece T"), "{err}");
+        assert!(board.is_empty());
+        let err = board
+            .place_cells(Piece::J, &[[0, 0], [1, 0], [2, 0], [2, 1]])
+            .unwrap_err();
+        assert!(err.contains("form piece J"), "{err}");
+        assert!(board.is_empty());
     }
 
     #[test]

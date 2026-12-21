@@ -102,3 +102,87 @@ pub fn piece_cells(piece: Piece) -> &'static [(u8, u8)] {
         Piece::I => &I_CELLS,
     }
 }
+
+fn normalize_shape(mut cells: [(i64, i64); 4]) -> [(i64, i64); 4] {
+    let min_x = cells.iter().map(|cell| cell.0).min().unwrap_or(0);
+    let min_y = cells.iter().map(|cell| cell.1).min().unwrap_or(0);
+    for cell in &mut cells {
+        cell.0 -= min_x;
+        cell.1 -= min_y;
+    }
+    cells.sort_unstable();
+    cells
+}
+
+pub fn piece_shape_valid(piece: Piece, cells: &[[i32; 2]]) -> bool {
+    if cells.len() != 4 {
+        return false;
+    }
+    let mut target = [(0i64, 0i64); 4];
+    for (index, cell) in cells.iter().enumerate() {
+        target[index] = (i64::from(cell[0]), -i64::from(cell[1]));
+    }
+    let target = normalize_shape(target);
+    let mut rotated = [(0i64, 0i64); 4];
+    for (index, &(x, y)) in piece_cells(piece).iter().enumerate() {
+        rotated[index] = (i64::from(x), i64::from(y));
+    }
+    for _ in 0..4 {
+        if normalize_shape(rotated) == target {
+            return true;
+        }
+        for cell in &mut rotated {
+            *cell = (-cell.1, cell.0);
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_validation_accepts_every_piece_rotation() {
+        let cases = [
+            (Piece::T, [[0, 0], [1, 0], [2, 0], [1, 1]]),
+            (Piece::Z, [[0, 1], [1, 1], [1, 0], [2, 0]]),
+            (Piece::S, [[2, 1], [1, 1], [1, 0], [0, 0]]),
+            (Piece::J, [[0, 1], [0, 0], [1, 0], [2, 0]]),
+            (Piece::L, [[0, 0], [1, 0], [2, 0], [2, 1]]),
+            (Piece::O, [[0, 0], [1, 0], [0, 1], [1, 1]]),
+            (Piece::I, [[0, 0], [1, 0], [2, 0], [3, 0]]),
+        ];
+        for (piece, mut cells) in cases {
+            for _ in 0..4 {
+                assert!(piece_shape_valid(piece, &cells), "{piece:?} {cells:?}");
+                for other in Piece::ALL {
+                    if other != piece {
+                        assert!(
+                            !piece_shape_valid(other, &cells),
+                            "{other:?} accepted {piece:?} cells {cells:?}"
+                        );
+                    }
+                }
+                cells = cells.map(|[x, y]| [-y, x]);
+            }
+        }
+    }
+
+    #[test]
+    fn shape_validation_rejects_malformed_cells() {
+        assert!(!piece_shape_valid(
+            Piece::T,
+            &[[0, 0], [1, 0], [2, 0], [3, 0]]
+        ));
+        assert!(!piece_shape_valid(
+            Piece::O,
+            &[[0, 0], [1, 0], [1, 0], [0, 1]]
+        ));
+        assert!(!piece_shape_valid(Piece::T, &[[0, 0], [1, 0], [2, 0]]));
+        assert!(!piece_shape_valid(
+            Piece::L,
+            &[[0, 0], [1, 0], [1, 1], [2, 2]]
+        ));
+    }
+}

@@ -8,7 +8,7 @@ pub mod toj;
 pub use board::{Board, Cell, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE, VISIBLE_HEIGHT};
 pub use botris::{BotrisAttack, BotrisBattle, BotrisGarbage, BotrisGarbageQueue, BotrisRules};
 pub use io::{IoAttack, IoBattle, IoConfig, IoGarbage, IoGarbageQueue, IoRules, Season};
-pub use piece::{piece_cells, Piece, Spin};
+pub use piece::{piece_cells, piece_shape_valid, Piece, Spin};
 pub use rng::{make_bag, mixed_seed, shuffle, uniform_below, uniform_unit, Mt19937_64};
 pub use toj::{TojBattle, TojRules};
 

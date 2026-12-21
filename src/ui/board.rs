@@ -445,13 +445,16 @@ mod tests {
         }
     }
 
+    fn board_cells(piece: Piece) -> Vec<[i32; 2]> {
+        piece_cells(piece)
+            .iter()
+            .map(|&(x, y)| [x as i32, 1 - y as i32])
+            .collect()
+    }
+
     fn board_with(piece: Piece) -> Board {
         let mut board = Board::new();
-        let cells: Vec<[i32; 2]> = piece_cells(piece)
-            .iter()
-            .map(|&(x, y)| [x as i32, y as i32])
-            .collect();
-        board.place_cells(piece, &cells).unwrap();
+        board.place_cells(piece, &board_cells(piece)).unwrap();
         board
     }
 
@@ -582,7 +585,7 @@ mod tests {
             let buffer = render_buffer(PLAYER_PANEL_WIDTH, PLAYER_PANEL_HEIGHT, |frame| {
                 render_player(frame, frame.area(), &player, "test");
             });
-            let (cx, cy) = piece_cells(piece)[0];
+            let [cx, cy] = board_cells(piece)[0];
             let cell = &buffer[(
                 grid_x + 2 * cx as u16,
                 grid_y + (VISIBLE_HEIGHT as u16 - 1 - cy as u16),
