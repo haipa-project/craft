@@ -1,6 +1,6 @@
 # Protocols
 
-This document defines every wire contract used by `haipa-tune`. Both protocols are newline-delimited JSON over UTF-8 streams. Each line is one complete JSON object. Peers must ignore unknown fields, preserve field order irrelevance, and reject non-finite numbers (JSON has no NaN or Infinity).
+This document defines every wire contract used by `haipa-craft`. Both protocols are newline-delimited JSON over UTF-8 streams. Each line is one complete JSON object. Peers must ignore unknown fields, preserve field order irrelevance, and reject non-finite numbers (JSON has no NaN or Infinity).
 
 ## Versioning
 
@@ -11,7 +11,7 @@ The protocol name and version are exchanged in the handshake. A peer accepts onl
 
 ## Engine protocol (`haipa-engine` v1)
 
-`haipa-tune` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr. One connection carries one process; one process serves one request at a time, in order. `haipa-tune` runs one process per match worker, so parallelism is process-level.
+`haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr. One connection carries one process; one process serves one request at a time, in order. `haipa-craft` runs one process per match worker, so parallelism is process-level.
 
 Envelope:
 
@@ -28,7 +28,7 @@ Envelope:
 Request params:
 
 ```json
-{"protocol": "haipa-engine", "version": 1, "client": {"name": "haipa-tune", "version": "0.1.0"}}
+{"protocol": "haipa-engine", "version": 1, "client": {"name": "haipa-craft", "version": "0.1.0"}}
 ```
 
 Result:
@@ -49,7 +49,7 @@ Result:
       "topout_height": 20,
       "lookahead_cap": null,
       "search_defaults": {
-        "iters": 100,
+        "budget": 100,
         "maxdepth": 6,
         "sigma": 3.0,
         "peak": 0.75,
@@ -77,7 +77,7 @@ Request params:
   "platform": "toj",
   "theta": [247 finite doubles],
   "options": {
-    "iters": 100,
+    "budget": 100,
     "maxdepth": 6,
     "sigma": 3.0,
     "peak": 0.75,
@@ -87,7 +87,7 @@ Request params:
 }
 ```
 
-`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `iters` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. `session` is a client-chosen nonzero identifier unique among open sessions of this process. Result:
+`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. `session` is a client-chosen nonzero identifier unique among open sessions of this process. Result:
 
 ```json
 {"session": 7}
@@ -112,7 +112,7 @@ Request params:
 
 Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. Piece names are one of `T Z S J L O I`. `queue` lists upcoming pieces after `current`. It must contain at least `lookahead` pieces, where `lookahead = min(options.maxdepth, lookahead_cap)` if the platform has a cap and `options.maxdepth` otherwise; the engine uses exactly the first `lookahead` entries. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
 
-`state` carries the match state owned by `haipa-tune` and needed by the engine's search evaluation. It has one of three shapes:
+`state` carries the match state owned by `haipa-craft` and needed by the engine's search evaluation. It has one of three shapes:
 
 `toj`:
 
@@ -158,17 +158,17 @@ The process reads stdin until EOF, answers one frame per line, flushes every res
 
 ## Connect protocol (`haipa-connect` v1)
 
-`haipa-tune tune --listen` and `haipa-tune compare --listen` start a host. `haipa-tune connect <address>` starts a helper. The host and helper communicate over TCP using newline-delimited JSON with the same request/response envelope as the engine protocol. The host protocol version is `1`; it replaces the retired Go `net/rpc` protocol and is intentionally not wire-compatible with it.
+`haipa-craft tune --listen` and `haipa-craft compare --listen` start a host. `haipa-craft connect <address>` starts a helper. The host and helper communicate over TCP using newline-delimited JSON with the same request/response envelope as the engine protocol. The host protocol version is `1`; it replaces the retired Go `net/rpc` protocol and is intentionally not wire-compatible with it.
 
 Methods:
 
 - `probe` with params `{}` returns `{"version": 1, "platform": "toj", "fingerprint": "0123456789abcdef", "stopped": false}`. It may be called before `hello` and while the host is stopping.
 - `hello` with params `{"version": 1, "workers": N, "platform": "toj", "fingerprint": "..."}` returns the same shape as `probe`. The host requires `version == 1`, `workers` in 1..=256, the host's platform, and the host's fingerprint. A mismatch is a protocol error and the helper treats it as fatal. A successful `hello` registers the connection as a worker session.
-- `work` with params `{"count": N}` returns `{"stop": false, "wait": false, "jobs": []}`. If the host is closing, `stop` is true and `jobs` is empty. If fewer than `count` matches are queued, the host returns what is available with `wait` true when none were available and false otherwise. Each job is `{"id": u64, "platform": "toj", "theta_first": [..], "theta_second": [..], "seed_first": u64, "seed_second": u64, "options": MatchOptions}` plus an optional `"label"` string used only for display. Dispatched jobs are owned by the connection until submitted or until it disconnects.
+- `work` with params `{"count": N}` returns `{"stop": false, "wait": false, "jobs": []}`. If the host is closing, `stop` is true and `jobs` is empty. If fewer than `count` matches are queued, the host returns what is available with `wait` true when none were available and false otherwise. Each job is `{"id": u64, "platform": "toj", "theta_first": [..], "theta_second": [..], "seed_first": u64, "seed_second": u64, "options": MatchOptions}` plus an optional `"label"` string used only for display and optional `"engine_first"`/`"engine_second"` fields set to `"secondary"` when that seat uses the secondary engine binary; omitted fields mean `"primary"`. Dispatched jobs are owned by the connection until submitted or until it disconnects.
 - `submit` with params `{"outcome": {"id": u64, "local": false, "result": MatchResult | null, "error": string | null}}` returns `{"stop": bool}`. Exactly one of `result` and `error` is non-null. Outcomes for jobs the host no longer tracks are ignored. `local` is informational and always false from helpers.
 
-`MatchOptions` is the JSON form of the Rust match options: `moves`, `iters`, `maxdepth` (with defaults 3600, 100, 6) and optional per-seat overrides `iters_first`, `iters_second`, `maxdepth_first`, `maxdepth_second`, `sigma_first`, `sigma_second`, `peak_first`, `peak_second`, `halt_first`, `halt_second`, `tt_bits_first`, `tt_bits_second`; absent or null optional values mean the platform engine default. `MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`.
+`MatchOptions` is the JSON form of the Rust match options: `moves`, `budget`, `maxdepth` (with defaults 3600, 100, 6) and optional per-seat overrides `budget_first`, `budget_second`, `maxdepth_first`, `maxdepth_second`, `sigma_first`, `sigma_second`, `peak_first`, `peak_second`, `halt_first`, `halt_second`, `tt_bits_first`, `tt_bits_second`; absent or null optional values mean the platform engine default. Legacy `iters`, `iters_first`, and `iters_second` keys are accepted as aliases when reading existing state or wire data, but clients emit `budget*`. `MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`.
 
-The helper probes first, learns the host platform, verifies the host protocol version, computes its own fingerprint for that platform, and refuses to join on a mismatch. The fingerprint is the 16-digit lowercase hex FNV-1a digest computed from mirror self-play matches of the platform production theta with 100 iterations, maxdepth 6, seed 1 and seed stream pairs `mixed_seed(1, 2*i)` / `mixed_seed(1, 2*i+1)`, stopping once both players' total placements plus deaths reaches 100, mixing per player in seat order `attack`, `clear`, `moves`, `dead`. The hash uses offset basis `1469598103934665603` and prime `1099511628211`, matching the historical haipa connect fingerprint definition. Since matches now run in `haipa-tune` against the stdio engine service, the fingerprint covers both the Rust rules/match simulation and the engine build.
+The helper probes first, learns the host platform, verifies the host protocol version, computes its own fingerprint for that platform, and refuses to join on a mismatch. The fingerprint is the 16-digit lowercase hex FNV-1a digest computed from mirror self-play matches of the platform production theta with budget 100, maxdepth 6, seed 1 and seed stream pairs `mixed_seed(1, 2*i)` / `mixed_seed(1, 2*i+1)`, stopping once both players' total placements plus deaths reaches 100, mixing per player in seat order `attack`, `clear`, `moves`, `dead`. The hash uses offset basis `1469598103934665603` and prime `1099511628211`, matching the historical haipa connect fingerprint definition. Since matches now run in `haipa-craft` against the stdio engine service, the fingerprint covers both the Rust rules/match simulation and the engine build. When a host or helper is configured with two distinct engine binaries, the fingerprint combines the two single-engine digests in order by mixing each 64-bit digest into a fresh FNV-1a state; with one engine binary the single-engine digest is used unchanged.
 
 The host dispatches queued matches to connected helpers, runs local reserve workers, requeues in-flight matches when a helper disconnects, and shadows slow delegated matches locally when the local pool is idle. At-most-once accounting is enforced under the host's single state lock: a job completes once, whether a helper or a local/shadow worker wins first. That lock and condition-variable implementation detail is specified in `src/connect/`.

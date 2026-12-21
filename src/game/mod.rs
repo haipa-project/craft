@@ -1,6 +1,8 @@
 pub mod runner;
 pub mod simulation;
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -9,7 +11,7 @@ use crate::platform::Platform;
 use crate::protocol::{PlatformInfo, SeatOptions};
 
 pub const DEFAULT_MOVES: u64 = 3600;
-pub const DEFAULT_ITERS: u64 = 100;
+pub const DEFAULT_BUDGET: u64 = 100;
 pub const DEFAULT_MAXDEPTH: u64 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,12 +24,13 @@ pub enum Seat {
 #[serde(default)]
 pub struct MatchOptions {
     pub moves: u64,
-    pub iters: u64,
+    #[serde(alias = "iters")]
+    pub budget: u64,
     pub maxdepth: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub iters_first: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub iters_second: Option<u64>,
+    #[serde(alias = "iters_first", skip_serializing_if = "Option::is_none")]
+    pub budget_first: Option<u64>,
+    #[serde(alias = "iters_second", skip_serializing_if = "Option::is_none")]
+    pub budget_second: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maxdepth_first: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,10 +57,10 @@ impl Default for MatchOptions {
     fn default() -> Self {
         Self {
             moves: DEFAULT_MOVES,
-            iters: DEFAULT_ITERS,
+            budget: DEFAULT_BUDGET,
             maxdepth: DEFAULT_MAXDEPTH,
-            iters_first: None,
-            iters_second: None,
+            budget_first: None,
+            budget_second: None,
             maxdepth_first: None,
             maxdepth_second: None,
             sigma_first: None,
@@ -85,15 +88,15 @@ impl MatchOptions {
         if self.moves == 0 || self.moves > 10_000 {
             return Err("moves must be between 1 and 10000".to_string());
         }
-        if self.iters == 0 || self.iters > 100_000 {
-            return Err("iters must be between 1 and 100000".to_string());
+        if self.budget == 0 || self.budget > 100_000 {
+            return Err("budget must be between 1 and 100000".to_string());
         }
         if self.maxdepth == 0 || self.maxdepth > 12 {
             return Err("maxdepth must be between 1 and 12".to_string());
         }
         for (name, value) in [
-            ("iters_first", self.iters_first),
-            ("iters_second", self.iters_second),
+            ("budget_first", self.budget_first),
+            ("budget_second", self.budget_second),
         ] {
             if matches!(value, Some(0)) || value.is_some_and(|value| value > 100_000) {
                 return Err(format!("{name} must be between 1 and 100000"));
@@ -146,7 +149,7 @@ impl MatchOptions {
         self.validate()?;
         info.search_defaults.validate()?;
         let (
-            iters_override,
+            budget_override,
             maxdepth_override,
             sigma_override,
             peak_override,
@@ -154,7 +157,7 @@ impl MatchOptions {
             tt_bits_override,
         ) = match seat {
             Seat::First => (
-                self.iters_first,
+                self.budget_first,
                 self.maxdepth_first,
                 self.sigma_first,
                 self.peak_first,
@@ -162,7 +165,7 @@ impl MatchOptions {
                 self.tt_bits_first,
             ),
             Seat::Second => (
-                self.iters_second,
+                self.budget_second,
                 self.maxdepth_second,
                 self.sigma_second,
                 self.peak_second,
@@ -172,7 +175,7 @@ impl MatchOptions {
         };
         let defaults = &info.search_defaults;
         let options = SeatOptions {
-            iters: iters_override.unwrap_or(self.iters),
+            budget: budget_override.unwrap_or(self.budget),
             maxdepth: maxdepth_override.unwrap_or(self.maxdepth),
             sigma: sigma_override.unwrap_or(defaults.sigma),
             peak: peak_override.unwrap_or(defaults.peak),
@@ -181,6 +184,59 @@ impl MatchOptions {
         };
         options.validate()?;
         Ok(options)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineBinaries {
+    pub first: PathBuf,
+    pub second: Option<PathBuf>,
+}
+
+impl EngineBinaries {
+    pub fn single(binary: impl Into<PathBuf>) -> Self {
+        Self {
+            first: binary.into(),
+            second: None,
+        }
+    }
+
+    pub fn pair(first: impl Into<PathBuf>, second: impl Into<PathBuf>) -> Self {
+        let first = first.into();
+        let second = second.into();
+        if first == second {
+            Self::single(first)
+        } else {
+            Self {
+                first,
+                second: Some(second),
+            }
+        }
+    }
+
+    pub fn second_or_first(&self) -> &std::path::Path {
+        self.second.as_deref().unwrap_or(&self.first)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineSlot {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+impl EngineSlot {
+    pub fn is_primary(&self) -> bool {
+        matches!(self, Self::Primary)
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Primary => 0,
+            Self::Secondary => 1,
+        }
     }
 }
 
@@ -195,6 +251,10 @@ pub struct MatchJob {
     pub options: MatchOptions,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
+    #[serde(skip_serializing_if = "EngineSlot::is_primary")]
+    pub engine_first: EngineSlot,
+    #[serde(skip_serializing_if = "EngineSlot::is_primary")]
+    pub engine_second: EngineSlot,
 }
 
 impl Default for MatchJob {
@@ -207,6 +267,8 @@ impl Default for MatchJob {
             seed_second: 0,
             options: MatchOptions::default(),
             label: String::new(),
+            engine_first: EngineSlot::Primary,
+            engine_second: EngineSlot::Primary,
         }
     }
 }
@@ -330,7 +392,7 @@ mod tests {
             topout_height: Some(20),
             lookahead_cap: None,
             search_defaults: crate::protocol::SearchDefaults {
-                iters: 100,
+                budget: 100,
                 maxdepth: 6,
                 sigma: 3.0,
                 peak: 0.75,
@@ -343,7 +405,7 @@ mod tests {
         assert_eq!(
             first,
             SeatOptions {
-                iters: 100,
+                budget: 100,
                 maxdepth: 6,
                 sigma: 3.0,
                 peak: 0.75,
@@ -352,15 +414,20 @@ mod tests {
             }
         );
         let options = MatchOptions {
-            iters: 200,
+            budget: 200,
+            budget_first: Some(150),
+            budget_second: Some(250),
             sigma_first: Some(4.5),
             maxdepth_second: Some(5),
             ..MatchOptions::default()
         };
         let first = options.seat_options(&info, Seat::First).unwrap();
         let second = options.seat_options(&info, Seat::Second).unwrap();
-        assert_eq!((first.iters, first.sigma, first.maxdepth), (200, 4.5, 6));
-        assert_eq!((second.iters, second.sigma, second.maxdepth), (200, 3.0, 5));
+        assert_eq!((first.budget, first.sigma, first.maxdepth), (150, 4.5, 6));
+        assert_eq!(
+            (second.budget, second.sigma, second.maxdepth),
+            (250, 3.0, 5)
+        );
     }
 
     #[test]
@@ -372,7 +439,7 @@ mod tests {
         .validate()
         .is_err());
         assert!(MatchOptions {
-            iters: 100_001,
+            budget: 100_001,
             ..MatchOptions::default()
         }
         .validate()
@@ -400,19 +467,45 @@ mod tests {
     #[test]
     fn options_round_trip_json() {
         let options = MatchOptions {
-            iters: 200,
+            budget: 200,
             sigma_first: Some(4.16),
             tt_bits_second: Some(15),
             ..MatchOptions::default()
         };
         let encoded = serde_json::to_value(&options).unwrap();
-        assert_eq!(encoded["iters"], 200);
+        assert_eq!(encoded["budget"], 200);
         assert_eq!(encoded["sigma_first"], 4.16);
         assert!(encoded.get("sigma_second").is_none());
+        assert!(encoded.get("iters").is_none());
         let decoded: MatchOptions = serde_json::from_value(
-            serde_json::json!({"iters": 200, "sigma_first": 4.16, "tt_bits_second": 15}),
+            serde_json::json!({"budget": 200, "sigma_first": 4.16, "tt_bits_second": 15}),
         )
         .unwrap();
         assert_eq!(decoded, options);
+        let legacy: MatchOptions = serde_json::from_value(serde_json::json!({
+            "iters": 180,
+            "iters_first": 160,
+            "iters_second": 140
+        }))
+        .unwrap();
+        assert_eq!(legacy.budget, 180);
+        assert_eq!(legacy.budget_first, Some(160));
+        assert_eq!(legacy.budget_second, Some(140));
+    }
+
+    #[test]
+    fn match_job_serializes_engine_slots_only_when_secondary() {
+        let job = MatchJob {
+            engine_second: EngineSlot::Secondary,
+            ..MatchJob::default()
+        };
+        let value = serde_json::to_value(&job).unwrap();
+        assert!(value.get("engine_first").is_none());
+        assert_eq!(value["engine_second"], "secondary");
+        let decoded: MatchJob = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.engine_second, EngineSlot::Secondary);
+        let decoded: MatchJob = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(decoded.engine_first, EngineSlot::Primary);
+        assert_eq!(decoded.engine_second, EngineSlot::Primary);
     }
 }

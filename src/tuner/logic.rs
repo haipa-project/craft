@@ -207,6 +207,7 @@ pub(crate) fn build_jobs(
                     seed_second: seed[1],
                     options: options.clone(),
                     label: format!("c{candidate:02} vs a{anchor:02}"),
+                    ..MatchJob::default()
                 });
                 targets.push(JobTarget {
                     row: candidate,

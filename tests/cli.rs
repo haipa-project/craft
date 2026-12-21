@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_haipa-tune")
+    env!("CARGO_BIN_EXE_haipa-craft")
 }
 
 fn engine_binary() -> Option<PathBuf> {
@@ -23,7 +23,7 @@ fn help_lists_every_command() {
     let output = Command::new(binary())
         .arg("--help")
         .output()
-        .expect("run haipa-tune --help");
+        .expect("run haipa-craft --help");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for command in ["tune", "compare", "connect", "tui"] {
@@ -95,6 +95,58 @@ fn missing_engine_reports_a_clear_error() {
 }
 
 #[test]
+fn compare_accepts_per_player_engine_and_budget_flags() {
+    let Some(engine) = engine_binary() else {
+        eprintln!(
+            "skipping CLI compare per-player test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
+        );
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("engine_a");
+    let second = dir.path().join("engine_b");
+    std::fs::copy(&engine, &first).unwrap();
+    std::fs::copy(&engine, &second).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = Command::new(binary())
+        .args([
+            "--plain",
+            "compare",
+            "defaults",
+            "defaults",
+            "2",
+            "7",
+            "--moves",
+            "8",
+            "--engine-first",
+            first.to_str().unwrap(),
+            "--engine-second",
+            second.to_str().unwrap(),
+            "--budget-first",
+            "5",
+            "--budget-second",
+            "7",
+        ])
+        .output()
+        .expect("run compare with per-player engines");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("platform=toj seeds=[7] games=2 total=2"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn compare_runs_in_plain_mode_with_an_engine() {
     let Some(engine) = engine_binary() else {
         eprintln!(
@@ -104,7 +156,7 @@ fn compare_runs_in_plain_mode_with_an_engine() {
     };
     let output = Command::new(binary())
         .args([
-            "compare", "defaults", "defaults", "2", "7", "--iters", "10", "--moves", "12",
+            "compare", "defaults", "defaults", "2", "7", "--budget", "10", "--moves", "12",
         ])
         .arg("--engine")
         .arg(&engine)

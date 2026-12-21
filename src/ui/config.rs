@@ -11,7 +11,7 @@ use crate::platform::Platform;
 use crate::progress::{DEFAULT_BOARD_RATE_TENTHS, MAX_BOARD_RATE_TENTHS, MIN_BOARD_RATE_TENTHS};
 
 pub const CONFIG_VERSION: u32 = 2;
-pub const CONFIG_DIR_NAME: &str = "haipa-tune";
+pub const CONFIG_DIR_NAME: &str = "haipa-craft";
 pub const CONFIG_FILE_NAME: &str = "tui.json";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:4321";
 pub const DEFAULT_ANCHORS: usize = 8;
@@ -21,7 +21,7 @@ pub const DEFAULT_COMPARE_GAMES: u64 = 128;
 pub const DEFAULT_STATE_FILE: &str = "cmaes_state.json";
 pub const DEFAULT_ENGINES_DIR: &str = "engines";
 
-pub const SHARED_FIELD_IDS: &[&str] = &["platform", "iters", "serve", "listen", "reserve", "log"];
+pub const SHARED_FIELD_IDS: &[&str] = &["platform", "budget", "serve", "listen", "reserve", "log"];
 pub const BOARD_FIELD_IDS: &[&str] = &["visible", "sync", "rate"];
 
 pub const TUNE_FIELD_IDS: &[&str] = &[
@@ -36,9 +36,19 @@ pub const TUNE_FIELD_IDS: &[&str] = &[
     "anchor_output",
 ];
 
-pub const COMPARE_FIELD_IDS: &[&str] = &["theta_first", "theta_second", "games", "seeds"];
+pub const COMPARE_FIELD_IDS: &[&str] = &[
+    "theta_first",
+    "engine_first",
+    "budget_first",
+    "theta_second",
+    "engine_second",
+    "budget_second",
+    "games",
+    "seeds",
+];
 
-pub const CONNECT_FIELD_IDS: &[&str] = &["address", "workers", "reserve", "retries"];
+pub const CONNECT_FIELD_IDS: &[&str] =
+    &["address", "workers", "reserve", "retries", "engine_second"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -74,7 +84,8 @@ impl Page {
 #[serde(default, rename_all = "snake_case")]
 pub struct SharedPrefs {
     pub platform: Platform,
-    pub iters: Option<u64>,
+    #[serde(alias = "iters")]
+    pub budget: Option<u64>,
     pub serve: bool,
     pub listen: String,
     pub reserve: Option<usize>,
@@ -85,7 +96,7 @@ impl Default for SharedPrefs {
     fn default() -> Self {
         Self {
             platform: Platform::Toj,
-            iters: None,
+            budget: None,
             serve: false,
             listen: DEFAULT_LISTEN.to_string(),
             reserve: None,
@@ -97,9 +108,9 @@ impl Default for SharedPrefs {
 impl SharedPrefs {
     pub fn validate(&self) -> std::result::Result<(), Vec<String>> {
         let mut errors = Vec::new();
-        if let Some(iters) = self.iters {
-            if iters == 0 || iters > 100_000 {
-                errors.push("iters: must be between 1 and 100000".to_string());
+        if let Some(budget) = self.budget {
+            if budget == 0 || budget > 100_000 {
+                errors.push("budget: must be between 1 and 100000".to_string());
             }
         }
         if let Err(message) = validate_host_port(&self.listen) {
@@ -231,6 +242,10 @@ impl TunePrefs {
 pub struct ComparePrefs {
     pub theta_first: String,
     pub theta_second: String,
+    pub engine_first: String,
+    pub engine_second: String,
+    pub budget_first: Option<u64>,
+    pub budget_second: Option<u64>,
     pub games: u64,
     pub seeds: String,
 }
@@ -240,6 +255,10 @@ impl Default for ComparePrefs {
         Self {
             theta_first: "defaults".to_string(),
             theta_second: "defaults".to_string(),
+            engine_first: String::new(),
+            engine_second: String::new(),
+            budget_first: None,
+            budget_second: None,
             games: DEFAULT_COMPARE_GAMES,
             seeds: String::new(),
         }
@@ -254,6 +273,14 @@ impl ComparePrefs {
         }
         if self.theta_second.trim().is_empty() {
             errors.push("theta_second: must be defaults, zero, or a theta file".to_string());
+        }
+        for (name, value) in [
+            ("budget_first", self.budget_first),
+            ("budget_second", self.budget_second),
+        ] {
+            if matches!(value, Some(0)) || value.is_some_and(|value| value > 100_000) {
+                errors.push(format!("{name}: must be between 1 and 100000"));
+            }
         }
         if self.games == 0 {
             errors.push("games: must be at least 1".to_string());
@@ -272,6 +299,7 @@ pub struct ConnectPrefs {
     pub workers: Option<usize>,
     pub reserve: Option<usize>,
     pub retries: u32,
+    pub engine_second: String,
 }
 
 impl Default for ConnectPrefs {
@@ -281,6 +309,7 @@ impl Default for ConnectPrefs {
             workers: None,
             reserve: None,
             retries: 0,
+            engine_second: String::new(),
         }
     }
 }
@@ -572,7 +601,13 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     }
     for page in Page::ALL {
         if let Some(page_object) = object.get(page.as_str()).and_then(Value::as_object) {
-            collect_unknown(page_object, page.field_ids(), page.as_str(), &mut unknown);
+            if page == Page::Shared {
+                let mut known = page.field_ids().to_vec();
+                known.push("iters");
+                collect_unknown(page_object, &known, page.as_str(), &mut unknown);
+            } else {
+                collect_unknown(page_object, page.field_ids(), page.as_str(), &mut unknown);
+            }
         }
     }
     if !unknown.is_empty() {
@@ -642,10 +677,13 @@ fn migrate_legacy_config(value: &mut Value) {
             Platform::Toj.as_str(),
         )),
     );
-    shared.insert(
-        "iters".to_string(),
-        legacy_choice_non_null(&tune, &compare, "iters"),
-    );
+    let budget = legacy_choice_non_null(&tune, &compare, "budget");
+    let budget = if budget.is_null() {
+        legacy_choice_non_null(&tune, &compare, "iters")
+    } else {
+        budget
+    };
+    shared.insert("budget".to_string(), budget);
     let serve = tune.get("serve").and_then(Value::as_bool).unwrap_or(false)
         || compare
             .get("serve")
@@ -676,6 +714,7 @@ fn migrate_legacy_config(value: &mut Value) {
             for key in SHARED_FIELD_IDS {
                 object.remove(*key);
             }
+            object.remove("iters");
         }
     }
     if let Some(object) = root.get_mut("connect").and_then(Value::as_object_mut) {
@@ -876,15 +915,15 @@ mod tests {
         }
         assert_eq!(
             resolve_config_dir(Some(Path::new("/xdg")), Some(Path::new("/home/u"))),
-            Some(PathBuf::from("/xdg/haipa-tune"))
+            Some(PathBuf::from("/xdg/haipa-craft"))
         );
         assert_eq!(
             resolve_config_dir(None, Some(Path::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.config/haipa-tune"))
+            Some(PathBuf::from("/home/u/.config/haipa-craft"))
         );
         assert_eq!(
             resolve_config_dir(Some(Path::new("")), Some(Path::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.config/haipa-tune"))
+            Some(PathBuf::from("/home/u/.config/haipa-craft"))
         );
         assert_eq!(resolve_config_dir(None, None), None);
     }
@@ -905,7 +944,7 @@ mod tests {
             rate: 17.5,
         };
         config.shared.platform = Platform::Io;
-        config.shared.iters = Some(250);
+        config.shared.budget = Some(250);
         config.shared.serve = true;
         config.shared.listen = "0.0.0.0:4400".to_string();
         config.shared.log = "shared.log".to_string();
@@ -914,9 +953,14 @@ mod tests {
         config.compare.games = 64;
         config.compare.seeds = "11,12".to_string();
         config.compare.theta_first = "a.bin".to_string();
+        config.compare.engine_first = "engine_a".to_string();
+        config.compare.engine_second = "engine_b".to_string();
+        config.compare.budget_first = Some(120);
+        config.compare.budget_second = Some(80);
         config.connect.address = "10.0.0.5:4321".to_string();
         config.connect.workers = Some(4);
         config.connect.retries = 3;
+        config.connect.engine_second = "engine_b".to_string();
         save_config_to(&path, &config).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
@@ -935,6 +979,10 @@ mod tests {
         assert!(raw.contains("\"rate\": 17.5"));
         assert!(raw.contains("\"shared\""));
         assert!(raw.contains("\"log\": \"shared.log\""));
+        assert!(raw.contains("\"budget\": 250"));
+        assert!(raw.contains("\"engine_first\": \"engine_a\""));
+        assert!(raw.contains("\"budget_second\": 80"));
+        assert!(raw.contains("\"engine_second\": \"engine_b\""));
     }
 
     #[cfg(unix)]
@@ -1022,7 +1070,7 @@ mod tests {
             "engines_dir": "engines/x",
             "tune": {
                 "platform": "toj",
-                "iters": null,
+                "budget": null,
                 "serve": false,
                 "listen": "127.0.0.1:4321",
                 "reserve": null,
@@ -1032,7 +1080,7 @@ mod tests {
             },
             "compare": {
                 "platform": "botris",
-                "iters": 250,
+                "budget": 250,
                 "serve": true,
                 "listen": "0.0.0.0:4500",
                 "reserve": 4,
@@ -1052,7 +1100,7 @@ mod tests {
         assert!(warning.contains("version 1"), "{warning}");
         assert_eq!(loaded.config.engines_dir, "engines/x");
         assert_eq!(loaded.config.shared.platform, Platform::Botris);
-        assert_eq!(loaded.config.shared.iters, Some(250));
+        assert_eq!(loaded.config.shared.budget, Some(250));
         assert!(loaded.config.shared.serve);
         assert_eq!(loaded.config.shared.listen, "0.0.0.0:4500");
         assert_eq!(loaded.config.shared.reserve, Some(4));
@@ -1093,6 +1141,23 @@ mod tests {
         assert!(!saved.contains("room_key"), "{saved}");
         assert!(!saved.contains("future_setting"), "{saved}");
         assert!(!saved.contains("topsecret"), "{saved}");
+    }
+
+    #[test]
+    fn shared_budget_accepts_legacy_iters_field_and_saves_budget() {
+        let (_dir, path) = temp_path();
+        fs::write(
+            &path,
+            "{\"version\":2,\"shared\":{\"platform\":\"botris\",\"iters\":250}}",
+        )
+        .unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(loaded.config.shared.platform, Platform::Botris);
+        assert_eq!(loaded.config.shared.budget, Some(250));
+        let saved = serde_json::to_value(&loaded.config).unwrap();
+        assert_eq!(saved["shared"]["budget"], 250);
+        assert!(saved["shared"].get("iters").is_none());
     }
 
     #[test]
@@ -1195,8 +1260,8 @@ mod tests {
         assert_eq!(parse_optional_usize("workers", "").unwrap(), None);
         assert_eq!(parse_optional_usize("workers", "4").unwrap(), Some(4));
         assert!(parse_optional_usize("workers", "four").is_err());
-        assert_eq!(parse_optional_u64("iters", " 250 ").unwrap(), Some(250));
-        assert!(parse_optional_u64("iters", "abc").is_err());
+        assert_eq!(parse_optional_u64("budget", " 250 ").unwrap(), Some(250));
+        assert!(parse_optional_u64("budget", "abc").is_err());
         assert_eq!(parse_f64("position_start", "0.5").unwrap(), 0.5);
         assert!(parse_f64("position_start", "NaN").is_err());
         assert!(parse_f64("position_start", "nope").is_err());

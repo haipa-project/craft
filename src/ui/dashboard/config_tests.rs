@@ -59,7 +59,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.threads, 0);
     assert_eq!(config.state_path, PathBuf::from("cmaes_state.json"));
     assert!(config.anchor_output.is_none());
-    assert_eq!(config.match_options.iters, 100);
+    assert_eq!(config.match_options.budget, 100);
     assert_eq!(config.anchors, 8);
     assert_eq!(config.matches_per_anchor, 8);
     assert_eq!(config.promote_cap, 0);
@@ -76,7 +76,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     crate::theta::write_theta(&theta_path, &[7.0, 8.0]).unwrap();
     let shared = SharedPrefs {
         platform: Platform::Io,
-        iters: Some(250),
+        budget: Some(250),
         serve: true,
         listen: "127.0.0.1:5000".to_string(),
         reserve: Some(3),
@@ -104,7 +104,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     .unwrap();
     assert_eq!(config.platform, Platform::Io);
     assert_eq!(config.threads, 4);
-    assert_eq!(config.match_options.iters, 250);
+    assert_eq!(config.match_options.budget, 250);
     assert_eq!(config.anchors, 3);
     assert_eq!(config.matches_per_anchor, 2);
     assert_eq!(config.promote_cap, 1);
@@ -129,10 +129,12 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     )
     .is_err());
     let compare = ComparePrefs::default();
+    let engines = EngineBinaries::single(engine.clone());
     let config = build_compare_config(
         &SharedPrefs::default(),
         &compare,
-        engine.clone(),
+        engines.clone(),
+        &defaults,
         &defaults,
         reporter.clone(),
         cancel.clone(),
@@ -141,13 +143,16 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.games, 128);
     assert_eq!(config.first_theta, defaults);
     assert_eq!(config.second_theta, defaults);
+    assert_eq!(config.engines, engines);
     assert!(config.seeds.is_none());
-    assert_eq!(config.match_options.iters, 100);
+    assert_eq!(config.match_options.budget, 100);
+    assert_eq!(config.match_options.budget_first, None);
+    assert_eq!(config.match_options.budget_second, None);
     assert_eq!(config.threads, 0);
     assert!(config.listen.is_none());
     let shared = SharedPrefs {
         platform: Platform::Botris,
-        iters: Some(300),
+        budget: Some(300),
         serve: true,
         listen: "0.0.0.0:4400".to_string(),
         reserve: Some(2),
@@ -156,13 +161,22 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     let compare = ComparePrefs {
         theta_first: "zero".to_string(),
         theta_second: theta_path.to_str().unwrap().to_string(),
+        engine_first: "engine_a".to_string(),
+        engine_second: "engine_b".to_string(),
+        budget_first: Some(120),
+        budget_second: Some(80),
         games: 64,
         seeds: "11,12".to_string(),
     };
+    let engines = EngineBinaries::pair(
+        PathBuf::from("/engines/engine_a"),
+        PathBuf::from("/engines/engine_b"),
+    );
     let config = build_compare_config(
         &shared,
         &compare,
-        engine.clone(),
+        engines.clone(),
+        &defaults,
         &defaults,
         reporter.clone(),
         cancel.clone(),
@@ -171,9 +185,12 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.platform, Platform::Botris);
     assert_eq!(config.first_theta, vec![0.0, 0.0]);
     assert_eq!(config.second_theta, vec![7.0, 8.0]);
+    assert_eq!(config.engines, engines);
     assert_eq!(config.games, 64);
     assert_eq!(config.seeds, Some(vec![11, 12]));
-    assert_eq!(config.match_options.iters, 300);
+    assert_eq!(config.match_options.budget, 300);
+    assert_eq!(config.match_options.budget_first, Some(120));
+    assert_eq!(config.match_options.budget_second, Some(80));
     assert_eq!(config.listen, Some("0.0.0.0:4400".to_string()));
     assert_eq!(config.reserve, Some(2));
     let connect = ConnectPrefs {
@@ -181,26 +198,134 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         workers: Some(4),
         reserve: Some(2),
         retries: 3,
+        engine_second: String::new(),
     };
+    let engines = EngineBinaries::single(engine.clone());
     let config =
-        build_client_config(&connect, engine.clone(), reporter.clone(), cancel.clone()).unwrap();
+        build_client_config(&connect, engines.clone(), reporter.clone(), cancel.clone()).unwrap();
     assert_eq!(config.address, "10.0.0.2:4321");
     assert_eq!(config.workers, 4);
     assert_eq!(config.reserve, 2);
     assert_eq!(config.max_retries, 3);
-    assert_eq!(config.engine_binary, engine);
+    assert_eq!(config.engines, engines);
     let broken = ConnectPrefs {
         address: "bad".to_string(),
         ..ConnectPrefs::default()
     };
-    assert!(
-        build_client_config(&broken, engine.clone(), reporter.clone(), cancel.clone()).is_err()
-    );
+    assert!(build_client_config(
+        &broken,
+        EngineBinaries::single(engine.clone()),
+        reporter.clone(),
+        cancel.clone()
+    )
+    .is_err());
     let broken = ConnectPrefs {
         workers: Some(0),
         ..ConnectPrefs::default()
     };
-    assert!(build_client_config(&broken, engine, reporter, cancel).is_err());
+    assert!(
+        build_client_config(&broken, EngineBinaries::single(engine), reporter, cancel).is_err()
+    );
+}
+
+#[test]
+fn compare_and_connect_engine_and_budget_fields_resolve_and_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["alpha", "beta", "gamma"] {
+        let path = dir.path().join(name);
+        fs::write(&path, b"engine").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let mut config = TuiConfig {
+        engines_dir: dir.path().to_string_lossy().into_owned(),
+        ..TuiConfig::default()
+    };
+    config.engine = "beta".to_string();
+    let mut app = Dashboard::new(config, None, None);
+    app.switch_page(Page::Compare);
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "engine_first"),
+        "beta"
+    );
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "engine_second"),
+        "beta"
+    );
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "budget_first"),
+        "100"
+    );
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "budget_second"),
+        "100"
+    );
+    app.config.shared.budget = Some(250);
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "budget_first"),
+        "250"
+    );
+    assign_text(&mut app.config, Page::Compare, "budget_first", "150").unwrap();
+    assign_text(&mut app.config, Page::Compare, "budget_second", "350").unwrap();
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "budget_first"),
+        "150"
+    );
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "budget_second"),
+        "350"
+    );
+    assert_eq!(app.config.compare.budget_first, Some(150));
+    assert_eq!(app.config.compare.budget_second, Some(350));
+    assert!(cycle_engine_field(
+        &mut app.config,
+        Page::Compare,
+        "engine_first",
+        true
+    ));
+    assert_eq!(app.config.compare.engine_first, "gamma");
+    assert_eq!(
+        field_value(&app.config, Page::Compare, "engine_first"),
+        "gamma"
+    );
+    assert!(cycle_engine_field(
+        &mut app.config,
+        Page::Compare,
+        "engine_first",
+        false
+    ));
+    assert_eq!(app.config.compare.engine_first, "");
+    assert_eq!(
+        app.run_engines(Page::Compare).unwrap(),
+        EngineBinaries::single(dir.path().join("beta"))
+    );
+    app.config.compare.engine_first = "alpha".to_string();
+    app.config.compare.engine_second = "gamma".to_string();
+    assert_eq!(
+        app.run_engines(Page::Compare).unwrap(),
+        EngineBinaries::pair(dir.path().join("alpha"), dir.path().join("gamma"))
+    );
+    app.config.connect.engine_second = "gamma".to_string();
+    assert_eq!(
+        app.run_engines(Page::Connect).unwrap(),
+        EngineBinaries::pair(dir.path().join("beta"), dir.path().join("gamma"))
+    );
+    app.config.compare.engine_second = "missing".to_string();
+    let error = app.run_engines(Page::Compare).unwrap_err();
+    assert!(
+        error.contains("Engine 2") && error.contains("missing"),
+        "{error}"
+    );
+    assert!(app.config.compare.validate().is_ok());
+    app.config.compare.budget_first = Some(0);
+    let errors = app.config.compare.validate().unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.contains("budget_first")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -268,7 +393,7 @@ fn running_finishes_final_view_and_returns_to_setup_same_page() {
     assert_eq!(app.running.as_ref().unwrap().state.snapshot().state, "done");
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
-    assert!(text.contains("haipa-tune compare"), "{text}");
+    assert!(text.contains("haipa-craft compare"), "{text}");
     assert!(text.contains("[done]"), "{text}");
     assert_eq!(
         app.handle_running_key(&key(KeyCode::Enter)),
@@ -421,13 +546,18 @@ fn configured_pages_render_compare_and_connect_fields() {
     assert!(text.contains("Workers"), "{text}");
     assert!(text.contains("Helper reserve"), "{text}");
     assert!(text.contains("Retries"), "{text}");
+    assert!(text.contains("Engine 2"), "{text}");
     assert!(text.contains("[2 Connect]"), "{text}");
     app.switch_page(Page::Compare);
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("Compare settings"), "{text}");
     assert!(text.contains("Theta 1"), "{text}");
+    assert!(text.contains("Engine 1"), "{text}");
+    assert!(text.contains("Budget 1"), "{text}");
     assert!(text.contains("Theta 2"), "{text}");
+    assert!(text.contains("Engine 2"), "{text}");
+    assert!(text.contains("Budget 2"), "{text}");
     assert!(text.contains("Games"), "{text}");
     assert!(text.contains("Seeds"), "{text}");
     assert!(text.contains("[3 Compare]"), "{text}");
@@ -437,7 +567,7 @@ fn configured_pages_render_compare_and_connect_fields() {
     assert!(text.contains("Shared settings"), "{text}");
     assert!(text.contains("Engines directory"), "{text}");
     assert!(text.contains("Engine"), "{text}");
-    assert!(text.contains("Iterations"), "{text}");
+    assert!(text.contains("Budget"), "{text}");
     assert!(text.contains("Platform"), "{text}");
     assert!(text.contains("Host reserve"), "{text}");
     assert!(text.contains("Log file"), "{text}");

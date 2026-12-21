@@ -17,7 +17,7 @@ use super::wire::{
     Ack, EmptyParams, HelloParams, Outcome, ProbeReply, RpcClient, RpcError, SubmitParams, WireJob,
     WorkParams, WorkReply, METHOD_HELLO, METHOD_PROBE, METHOD_SUBMIT, METHOD_WORK,
 };
-use super::{compute_fingerprint, ClientConfig, CONNECT_VERSION, MAX_RESERVE, MAX_WORKERS};
+use super::{compute_engines_fingerprint, ClientConfig, CONNECT_VERSION, MAX_RESERVE, MAX_WORKERS};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PROBE_INTERVAL: Duration = Duration::from_millis(250);
@@ -353,7 +353,7 @@ pub(super) fn run_client(config: ClientConfig) -> Result<()> {
                 failures = 0;
                 let mut engines = Vec::with_capacity(config.workers);
                 for _ in 0..config.workers {
-                    match MatchWorker::spawn(&config.engine_binary) {
+                    match MatchWorker::spawn_engines(&config.engines) {
                         Ok(worker) => engines.push(worker),
                         Err(error) => {
                             drop(connections);
@@ -502,8 +502,8 @@ fn establish_session(
     let local_fingerprint = match fingerprints.get(&probe.platform) {
         Some(fingerprint) => fingerprint.clone(),
         None => {
-            let fingerprint =
-                compute_fingerprint(&config.engine_binary, probe.platform).map_err(|error| {
+            let fingerprint = compute_engines_fingerprint(&config.engines, probe.platform)
+                .map_err(|error| {
                     EstablishError::Fatal(error.context("cannot compute local engine fingerprint"))
                 })?;
             fingerprints.insert(probe.platform, fingerprint.clone());
@@ -1053,7 +1053,7 @@ mod tests {
             workers: 0,
             reserve: 0,
             max_retries: 0,
-            engine_binary: std::path::PathBuf::from("missing-engine"),
+            engines: crate::game::EngineBinaries::single("missing-engine"),
             reporter: Arc::new(DiscardReporter),
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -1106,7 +1106,7 @@ mod tests {
             workers: 1,
             reserve: 0,
             max_retries: 0,
-            engine_binary: std::path::PathBuf::from("missing-engine"),
+            engines: crate::game::EngineBinaries::single("missing-engine"),
             reporter: Arc::new(DiscardReporter),
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -1126,7 +1126,7 @@ mod tests {
             workers: 1,
             reserve: 0,
             max_retries: 1,
-            engine_binary: std::path::PathBuf::from("missing-engine"),
+            engines: crate::game::EngineBinaries::single("missing-engine"),
             reporter: Arc::new(DiscardReporter),
             cancel: Arc::new(AtomicBool::new(false)),
         };

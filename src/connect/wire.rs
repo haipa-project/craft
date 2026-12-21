@@ -352,13 +352,14 @@ mod tests {
             seed_second: 12,
             options: MatchOptions {
                 moves: 20,
-                iters: 30,
+                budget: 30,
                 maxdepth: 4,
                 sigma_first: Some(4.5),
                 tt_bits_second: Some(15),
                 ..MatchOptions::default()
             },
             label: "probe".to_string(),
+            ..MatchJob::default()
         };
         let wire = WireJob {
             id: 7,
@@ -370,7 +371,7 @@ mod tests {
         assert_eq!(value["theta_first"], serde_json::json!([1.0, 2.0]));
         assert_eq!(value["seed_first"], 11);
         assert_eq!(value["options"]["moves"], 20);
-        assert_eq!(value["options"]["iters"], 30);
+        assert_eq!(value["options"]["budget"], 30);
         assert_eq!(value["options"]["maxdepth"], 4);
         assert_eq!(value["options"]["sigma_first"], 4.5);
         assert_eq!(value["options"]["tt_bits_second"], 15);

@@ -8,7 +8,9 @@ use crate::live::MatchSnapshot;
 use crate::protocol::HandshakeResult;
 
 use super::simulation::{execute_job, SnapshotObserver};
-use super::{BatchCallback, BatchUpdate, MatchError, MatchJob, MatchResult, Observer};
+use super::{
+    BatchCallback, BatchUpdate, EngineBinaries, MatchError, MatchJob, MatchResult, Observer,
+};
 
 pub fn default_threads() -> usize {
     thread::available_parallelism()
@@ -17,22 +19,30 @@ pub fn default_threads() -> usize {
 }
 
 pub struct MatchWorker {
-    engine: EngineClient,
+    first: EngineClient,
+    second: Option<EngineClient>,
 }
 
 impl MatchWorker {
     pub fn spawn(binary: &Path) -> anyhow::Result<Self> {
-        Ok(Self {
-            engine: EngineClient::spawn(binary)?,
-        })
+        Self::spawn_engines(&EngineBinaries::single(binary.to_path_buf()))
+    }
+
+    pub fn spawn_engines(engines: &EngineBinaries) -> anyhow::Result<Self> {
+        let first = EngineClient::spawn(&engines.first)?;
+        let second = match &engines.second {
+            Some(binary) => Some(EngineClient::spawn(binary)?),
+            None => None,
+        };
+        Ok(Self { first, second })
     }
 
     pub fn handshake(&self) -> &HandshakeResult {
-        self.engine.handshake()
+        self.first.handshake()
     }
 
     pub fn engine_mut(&mut self) -> &mut EngineClient {
-        &mut self.engine
+        &mut self.first
     }
 
     pub fn run(
@@ -41,7 +51,7 @@ impl MatchWorker {
         cancel: &AtomicBool,
         observer: Option<SnapshotObserver<'_>>,
     ) -> Result<MatchResult, MatchError> {
-        execute_job(&mut self.engine, job, cancel, observer)
+        execute_job(&mut self.first, self.second.as_mut(), job, cancel, observer)
     }
 
     pub fn run_observation(
@@ -71,6 +81,24 @@ pub fn run_batch<'a>(
     observer: Option<Observer>,
     on_update: Option<&BatchCallback<'a>>,
 ) -> Result<Vec<MatchResult>, MatchError> {
+    run_batch_engines(
+        &EngineBinaries::single(binary.to_path_buf()),
+        jobs,
+        threads,
+        cancel,
+        observer,
+        on_update,
+    )
+}
+
+pub fn run_batch_engines<'a>(
+    engines: &EngineBinaries,
+    jobs: &[MatchJob],
+    threads: usize,
+    cancel: Arc<AtomicBool>,
+    observer: Option<Observer>,
+    on_update: Option<&BatchCallback<'a>>,
+) -> Result<Vec<MatchResult>, MatchError> {
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -89,7 +117,7 @@ pub fn run_batch<'a>(
     thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
-                let mut worker = match MatchWorker::spawn(binary) {
+                let mut worker = match MatchWorker::spawn_engines(engines) {
                     Ok(worker) => worker,
                     Err(error) => {
                         store_error(&error_slot, MatchError::Engine(error));

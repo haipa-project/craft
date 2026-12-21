@@ -4,14 +4,14 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 
 use crate::game::runner::MatchWorker;
-use crate::game::{MatchError, MatchJob, MatchOptions, PlayerResult};
+use crate::game::{EngineBinaries, MatchError, MatchJob, MatchOptions, PlayerResult};
 use crate::platform::Platform;
 use crate::rules::mixed_seed;
 
 pub const FNV_OFFSET: u64 = 1469598103934665603;
 pub const FNV_PRIME: u64 = 1099511628211;
 pub const FINGERPRINT_PIECES: u64 = 100;
-pub const FINGERPRINT_ITERS: u64 = 100;
+pub const FINGERPRINT_BUDGET: u64 = 100;
 pub const FINGERPRINT_MAXDEPTH: u64 = 6;
 pub const FINGERPRINT_SEED: u64 = 1;
 
@@ -42,6 +42,28 @@ impl FingerprintHasher {
 }
 
 pub fn compute_fingerprint(binary: &Path, platform: Platform) -> Result<String> {
+    compute_single_fingerprint(binary, platform)
+}
+
+pub fn compute_engines_fingerprint(engines: &EngineBinaries, platform: Platform) -> Result<String> {
+    let first = compute_single_fingerprint(&engines.first, platform)?;
+    let Some(second_binary) = &engines.second else {
+        return Ok(first);
+    };
+    let second = compute_single_fingerprint(second_binary, platform)?;
+    let mut hasher = FingerprintHasher::new();
+    hasher.mix(
+        u64::from_str_radix(&first, 16)
+            .map_err(|error| anyhow::anyhow!("invalid first engine fingerprint: {error}"))?,
+    );
+    hasher.mix(
+        u64::from_str_radix(&second, 16)
+            .map_err(|error| anyhow::anyhow!("invalid second engine fingerprint: {error}"))?,
+    );
+    Ok(hasher.finish_hex())
+}
+
+fn compute_single_fingerprint(binary: &Path, platform: Platform) -> Result<String> {
     let mut worker = MatchWorker::spawn(binary)?;
     let theta = worker
         .handshake()
@@ -65,11 +87,12 @@ pub fn compute_fingerprint(binary: &Path, platform: Platform) -> Result<String> 
             seed_second: mixed_seed(FINGERPRINT_SEED, matches * 2 + 1),
             options: MatchOptions {
                 moves,
-                iters: FINGERPRINT_ITERS,
+                budget: FINGERPRINT_BUDGET,
                 maxdepth: FINGERPRINT_MAXDEPTH,
                 ..MatchOptions::default()
             },
             label: String::new(),
+            ..MatchJob::default()
         };
         let result = worker
             .run(&job, &cancel, None)

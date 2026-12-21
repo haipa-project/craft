@@ -1,7 +1,6 @@
 //! The seat baseline resolves the first seat's effective options and applies them to both
 //! seats, including maxdepth and transposition table size, unlike the legacy Go tool.
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,10 +11,10 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::connect::{Server, ServerConfig, MAX_RESERVE};
 use crate::engine::probe_engine;
-use crate::game::runner::{default_threads, run_batch};
+use crate::game::runner::{default_threads, run_batch_engines};
 use crate::game::{
-    score_result, BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions, MatchResult,
-    Observer, Seat,
+    score_result, BatchCallback, BatchUpdate, EngineBinaries, EngineSlot, MatchError, MatchJob,
+    MatchOptions, MatchResult, Observer, Seat,
 };
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot};
@@ -26,7 +25,7 @@ const BOARD_INTERVAL: Duration = Duration::from_millis(33);
 
 pub struct CompareConfig {
     pub platform: Platform,
-    pub engine_binary: PathBuf,
+    pub engines: EngineBinaries,
     pub first_theta: Vec<f64>,
     pub second_theta: Vec<f64>,
     pub games: usize,
@@ -116,10 +115,10 @@ fn seat_match_options(options: &MatchOptions, info: &PlatformInfo) -> Result<Mat
         .map_err(anyhow::Error::msg)?;
     Ok(MatchOptions {
         moves: options.moves,
-        iters: first.iters,
+        budget: first.budget,
         maxdepth: first.maxdepth,
-        iters_first: None,
-        iters_second: None,
+        budget_first: None,
+        budget_second: None,
         maxdepth_first: None,
         maxdepth_second: None,
         sigma_first: Some(first.sigma),
@@ -191,7 +190,7 @@ fn run_phase(
     label: &str,
     jobs: Vec<MatchJob>,
     server: Option<&Arc<Server>>,
-    engine_binary: &Path,
+    engines: &EngineBinaries,
     threads: usize,
     reporter: &Arc<dyn Reporter>,
     observer: &Observer,
@@ -261,8 +260,8 @@ fn run_phase(
         Some(server) => {
             server.run_batch(jobs, Some(observer.clone()), Some(callback), cancel.clone())
         }
-        None => run_batch(
-            engine_binary,
+        None => run_batch_engines(
+            engines,
             &jobs,
             threads,
             cancel.clone(),
@@ -373,18 +372,33 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
     } else {
         None
     };
-    let handshake = probe_engine(&config.engine_binary)?;
-    let info = handshake
+    let handshake = probe_engine(&config.engines.first)?;
+    let first_info = handshake
         .platform(config.platform)
         .map_err(anyhow::Error::msg)?;
-    validate_theta(&config.first_theta, info.theta_dim)?;
-    validate_theta(&config.second_theta, info.theta_dim)?;
+    let second_handshake = match &config.engines.second {
+        Some(binary) => Some(probe_engine(binary)?),
+        None => None,
+    };
+    let second_info = match &second_handshake {
+        Some(handshake) => handshake
+            .platform(config.platform)
+            .map_err(anyhow::Error::msg)?,
+        None => first_info,
+    };
+    validate_theta(&config.first_theta, first_info.theta_dim)?;
+    validate_theta(&config.second_theta, second_info.theta_dim)?;
     config
         .match_options
         .validate()
         .map_err(anyhow::Error::msg)?;
-    let seat_options = seat_match_options(&config.match_options, info)?;
+    let seat_options = seat_match_options(&config.match_options, first_info)?;
     let duel_options = config.match_options.clone();
+    let duel_engine_second = if config.engines.second.is_some() {
+        EngineSlot::Secondary
+    } else {
+        EngineSlot::Primary
+    };
     let seeds = match &config.seeds {
         Some(seeds) if !seeds.is_empty() => seeds.clone(),
         _ => vec![rand::random::<u64>()],
@@ -400,7 +414,7 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
         let started = Server::listen(ServerConfig {
             address: address.clone(),
             platform: config.platform,
-            engine_binary: config.engine_binary.clone(),
+            engines: config.engines.clone(),
             local_workers: local_threads,
             reserve,
             reporter: config.reporter.clone(),
@@ -436,6 +450,8 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
                 seed_second,
                 options: duel_options.clone(),
                 label: format!("duel seed {seed}"),
+                engine_first: EngineSlot::Primary,
+                engine_second: duel_engine_second,
             })
             .collect();
         let duel = run_phase(
@@ -443,7 +459,7 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
             &duel_label,
             duel_jobs,
             server.as_ref(),
-            &config.engine_binary,
+            &config.engines,
             local_threads,
             &config.reporter,
             &observer,
@@ -465,6 +481,8 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
                 seed_second,
                 options: seat_options.clone(),
                 label: format!("seat seed {seed}"),
+                engine_first: EngineSlot::Primary,
+                engine_second: EngineSlot::Primary,
             })
             .collect();
         let seat = run_phase(
@@ -472,7 +490,7 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
             &seat_label,
             seat_jobs,
             server.as_ref(),
-            &config.engine_binary,
+            &config.engines,
             local_threads,
             &config.reporter,
             &observer,
@@ -643,6 +661,7 @@ mod tests {
     use crate::game::PlayerResult;
     use crate::progress::DiscardReporter;
     use crate::protocol::SearchDefaults;
+    use std::path::PathBuf;
 
     fn info() -> PlatformInfo {
         PlatformInfo {
@@ -655,7 +674,7 @@ mod tests {
             topout_height: Some(20),
             lookahead_cap: None,
             search_defaults: SearchDefaults {
-                iters: 100,
+                budget: 100,
                 maxdepth: 6,
                 sigma: 3.0,
                 peak: 0.75,
@@ -715,14 +734,14 @@ mod tests {
     ) -> CompareConfig {
         CompareConfig {
             platform: Platform::Toj,
-            engine_binary: engine,
+            engines: EngineBinaries::single(engine),
             first_theta,
             second_theta,
             games: 3,
             seeds: Some(vec![5]),
             match_options: MatchOptions {
                 moves: 12,
-                iters: 1,
+                budget: 1,
                 maxdepth: 1,
                 ..MatchOptions::default()
             },
@@ -782,10 +801,10 @@ mod tests {
     fn seat_baseline_uses_first_seat_options_on_both_seats() {
         let options = MatchOptions {
             moves: 50,
-            iters: 100,
+            budget: 100,
             maxdepth: 6,
-            iters_first: Some(200),
-            iters_second: Some(300),
+            budget_first: Some(200),
+            budget_second: Some(300),
             maxdepth_first: Some(8),
             maxdepth_second: Some(4),
             sigma_first: Some(4.5),
@@ -799,10 +818,10 @@ mod tests {
         };
         let baseline = seat_match_options(&options, &info()).unwrap();
         assert_eq!(baseline.moves, 50);
-        assert_eq!(baseline.iters, 200);
+        assert_eq!(baseline.budget, 200);
         assert_eq!(baseline.maxdepth, 8);
-        assert_eq!(baseline.iters_first, None);
-        assert_eq!(baseline.iters_second, None);
+        assert_eq!(baseline.budget_first, None);
+        assert_eq!(baseline.budget_second, None);
         assert_eq!(baseline.maxdepth_first, None);
         assert_eq!(baseline.maxdepth_second, None);
         assert_eq!(baseline.sigma_first, Some(4.5));
@@ -1043,6 +1062,51 @@ mod tests {
     }
 
     #[test]
+    fn engine_compare_per_player_engines_and_budgets_match_listen() {
+        let Some(engine) = available_engine() else {
+            eprintln!("skipping engine compare per-player test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let first_engine = directory.path().join("engine_a");
+        let second_engine = directory.path().join("engine_b");
+        std::fs::copy(&engine, &first_engine).unwrap();
+        std::fs::copy(&engine, &second_engine).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&first_engine, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            std::fs::set_permissions(&second_engine, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let handshake = probe_engine(&engine).unwrap();
+        let dim = handshake.platform(Platform::Toj).unwrap().theta_dim;
+        let theta = vec![0.1; dim];
+        let options = MatchOptions {
+            moves: 8,
+            budget: 100,
+            budget_first: Some(2),
+            budget_second: Some(3),
+            maxdepth: 1,
+            ..MatchOptions::default()
+        };
+        let configure = |listen: Option<String>| {
+            let mut config = base_config(engine.clone(), theta.clone(), theta.clone());
+            config.engines = EngineBinaries::pair(first_engine.clone(), second_engine.clone());
+            config.games = 1;
+            config.seeds = Some(vec![5]);
+            config.match_options = options.clone();
+            config.listen = listen;
+            config
+        };
+        let local = run(configure(None)).unwrap();
+        let served = run(configure(Some("127.0.0.1:0".to_string()))).unwrap();
+        assert_eq!(local.duel, served.duel);
+        assert_eq!(local.seat, served.seat);
+    }
+
+    #[test]
     fn engine_compare_listen_matches_local() {
         let Some(engine) = available_engine() else {
             eprintln!("skipping engine compare listen test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
@@ -1054,7 +1118,7 @@ mod tests {
         let second_theta = vec![0.0; dim];
         let options = MatchOptions {
             moves: 8,
-            iters: 1,
+            budget: 1,
             maxdepth: 1,
             ..MatchOptions::default()
         };

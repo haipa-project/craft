@@ -3,7 +3,7 @@ use super::*;
 use std::fs;
 
 use crate::game::runner::default_threads;
-use crate::game::DEFAULT_ITERS;
+use crate::game::DEFAULT_BUDGET;
 use crate::ui::config::{
     COMPARE_FIELD_IDS, CONNECT_FIELD_IDS, DEFAULT_COMPARE_GAMES, DEFAULT_ENGINES_DIR,
     DEFAULT_LISTEN, SHARED_FIELD_IDS, TUNE_FIELD_IDS,
@@ -130,8 +130,8 @@ fn field_definitions_match_config_field_ids() {
         DEFAULT_COMPARE_GAMES.to_string()
     );
     assert_eq!(
-        field_value(&config, Page::Shared, "iters"),
-        DEFAULT_ITERS.to_string()
+        field_value(&config, Page::Shared, "budget"),
+        DEFAULT_BUDGET.to_string()
     );
     assert_eq!(
         field_value(&config, Page::Shared, "reserve"),
@@ -446,7 +446,7 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
     );
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
-    assert!(text.contains("haipa-tune"), "{text}");
+    assert!(text.contains("haipa-craft"), "{text}");
     assert!(text.contains("[1 Tune]"), "{text}");
     assert!(text.contains("2 Connect"), "{text}");
     assert!(text.contains("3 Compare"), "{text}");
@@ -632,6 +632,9 @@ fn changing_engines_directory_clears_stale_selection_and_empty_dir_blocks_run() 
     write_executable(second.path(), "gamma");
     let mut config = engines_config(first.path());
     config.engine = "alpha".to_string();
+    config.compare.engine_first = "alpha".to_string();
+    config.compare.engine_second = "beta".to_string();
+    config.connect.engine_second = "alpha".to_string();
     assign_text(
         &mut config,
         Page::Shared,
@@ -640,6 +643,9 @@ fn changing_engines_directory_clears_stale_selection_and_empty_dir_blocks_run() 
     )
     .unwrap();
     assert!(config.engine.is_empty());
+    assert!(config.compare.engine_first.is_empty());
+    assert_eq!(config.compare.engine_second, "beta");
+    assert!(config.connect.engine_second.is_empty());
     assert_eq!(selected_engine_name(&config), "beta");
     assign_text(&mut config, Page::Shared, "engines_dir", "  ").unwrap();
     assert_eq!(config.engines_dir, DEFAULT_ENGINES_DIR);
@@ -685,8 +691,8 @@ fn narrow_and_tiny_renders_do_not_panic() {
 #[test]
 fn config_helpers_build_match_options_theta_and_seeds() {
     let defaults = vec![1.0, 2.0, 3.0];
-    assert_eq!(build_match_options(None).unwrap().iters, DEFAULT_ITERS);
-    assert_eq!(build_match_options(Some(250)).unwrap().iters, 250);
+    assert_eq!(build_match_options(None).unwrap().budget, DEFAULT_BUDGET);
+    assert_eq!(build_match_options(Some(250)).unwrap().budget, 250);
     assert!(build_match_options(Some(0)).is_err());
     assert!(build_match_options(Some(100_001)).is_err());
     assert!(optional_theta_spec("defaults", &defaults)

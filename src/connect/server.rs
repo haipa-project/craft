@@ -13,7 +13,10 @@ use serde_json::Value;
 
 use crate::engine::probe_engine;
 use crate::game::runner::MatchWorker;
-use crate::game::{BatchCallback, BatchUpdate, MatchError, MatchJob, MatchResult, Observer};
+use crate::game::{
+    BatchCallback, BatchUpdate, EngineBinaries, EngineSlot, MatchError, MatchJob, MatchResult,
+    Observer,
+};
 use crate::platform::Platform;
 use crate::progress::{ClientInfo, Reporter};
 use crate::theta::validate_theta;
@@ -26,7 +29,8 @@ use super::wire::{
     METHOD_HELLO, METHOD_PROBE, METHOD_SUBMIT, METHOD_WORK,
 };
 use super::{
-    compute_fingerprint, ServerConfig, ServerStats, CONNECT_VERSION, MAX_RESERVE, MAX_WORKERS,
+    compute_engines_fingerprint, ServerConfig, ServerStats, CONNECT_VERSION, MAX_RESERVE,
+    MAX_WORKERS,
 };
 
 const SHADOW_FLOOR: Duration = Duration::from_millis(250);
@@ -40,7 +44,8 @@ const BATCH_POLL: Duration = Duration::from_millis(20);
 
 pub(super) struct ServerInner {
     platform: Platform,
-    theta_dim: usize,
+    engines: EngineBinaries,
+    theta_dims: [usize; 2],
     fingerprint: String,
     addr: SocketAddr,
     local_workers: usize,
@@ -178,6 +183,10 @@ fn normalize_listen_address(address: &str) -> String {
     }
 }
 
+fn slot_index(slot: EngineSlot) -> usize {
+    slot.index()
+}
+
 pub(super) fn running_from_stats(stats: &ServerStats, completed: usize, total: usize) -> usize {
     if completed >= total {
         return 0;
@@ -245,12 +254,22 @@ impl ServerInner {
         if config.reserve == 0 || config.reserve > MAX_RESERVE {
             bail!("reserve must be between 1 and {MAX_RESERVE}");
         }
-        let handshake = probe_engine(&config.engine_binary)?;
-        let theta_dim = handshake
+        let handshake = probe_engine(&config.engines.first)?;
+        let first_info = handshake
             .platform(config.platform)
-            .map_err(anyhow::Error::msg)?
-            .theta_dim;
-        let fingerprint = compute_fingerprint(&config.engine_binary, config.platform)?;
+            .map_err(anyhow::Error::msg)?;
+        let second_handshake = match &config.engines.second {
+            Some(binary) => Some(probe_engine(binary)?),
+            None => None,
+        };
+        let second_info = match &second_handshake {
+            Some(handshake) => handshake
+                .platform(config.platform)
+                .map_err(anyhow::Error::msg)?,
+            None => first_info,
+        };
+        let theta_dims = [first_info.theta_dim, second_info.theta_dim];
+        let fingerprint = compute_engines_fingerprint(&config.engines, config.platform)?;
         let bind_address = normalize_listen_address(&config.address);
         let listener = TcpListener::bind(&bind_address)
             .with_context(|| format!("cannot listen on {}", config.address))?;
@@ -262,13 +281,14 @@ impl ServerInner {
             .context("cannot configure listener")?;
         let mut workers = Vec::with_capacity(config.local_workers);
         for index in 0..config.local_workers {
-            let worker = MatchWorker::spawn(&config.engine_binary)
+            let worker = MatchWorker::spawn_engines(&config.engines)
                 .with_context(|| format!("cannot start local worker {index} engine service"))?;
             workers.push(worker);
         }
         let inner = Arc::new(Self {
             platform: config.platform,
-            theta_dim,
+            engines: config.engines,
+            theta_dims,
             fingerprint,
             addr,
             local_workers: config.local_workers,
@@ -362,13 +382,22 @@ impl ServerInner {
                     job.platform, self.platform
                 )));
             }
+            if self.engines.second.is_none()
+                && (!job.engine_first.is_primary() || !job.engine_second.is_primary())
+            {
+                return Err(MatchError::Invalid(format!(
+                    "job {index} requires a secondary engine binary"
+                )));
+            }
             job.options
                 .validate()
                 .map_err(|reason| MatchError::Invalid(format!("job {index} options: {reason}")))?;
-            validate_theta(&job.theta_first, self.theta_dim).map_err(|error| {
+            let first_dim = self.theta_dims[slot_index(job.engine_first)];
+            validate_theta(&job.theta_first, first_dim).map_err(|error| {
                 MatchError::Invalid(format!("job {index} theta_first: {error}"))
             })?;
-            validate_theta(&job.theta_second, self.theta_dim).map_err(|error| {
+            let second_dim = self.theta_dims[slot_index(job.engine_second)];
+            validate_theta(&job.theta_second, second_dim).map_err(|error| {
                 MatchError::Invalid(format!("job {index} theta_second: {error}"))
             })?;
         }
@@ -1065,6 +1094,7 @@ mod tests {
     use crate::connect::test_engine_binary;
     use crate::engine::probe_engine;
     use crate::game::runner::run_batch as run_local_batch;
+    use crate::game::EngineBinaries;
     use crate::game::MatchOptions;
     use crate::progress::DiscardReporter;
     use std::sync::mpsc;
@@ -1248,7 +1278,7 @@ mod tests {
             let error = match ServerInner::listen(ServerConfig {
                 address: addr.to_string(),
                 platform: Platform::Toj,
-                engine_binary: std::path::PathBuf::from("missing-engine"),
+                engines: EngineBinaries::single("missing-engine"),
                 local_workers: 0,
                 reserve,
                 reporter: Arc::new(DiscardReporter),
@@ -1272,7 +1302,7 @@ mod tests {
         let server = ServerInner::listen(ServerConfig {
             address: ":0".to_string(),
             platform: Platform::Toj,
-            engine_binary: engine,
+            engines: EngineBinaries::single(engine),
             local_workers: 0,
             reserve: 1,
             reporter: Arc::new(DiscardReporter),
@@ -1294,7 +1324,7 @@ mod tests {
         let server = ServerInner::listen(ServerConfig {
             address: "127.0.0.1:0".to_string(),
             platform: Platform::Toj,
-            engine_binary: engine.clone(),
+            engines: EngineBinaries::single(engine.clone()),
             local_workers: 1,
             reserve: 1,
             reporter: dyn_reporter,
@@ -1314,11 +1344,12 @@ mod tests {
             seed_second: 12,
             options: MatchOptions {
                 moves: 20,
-                iters: 20,
+                budget: 20,
                 maxdepth: 6,
                 ..MatchOptions::default()
             },
             label: String::new(),
+            ..MatchJob::default()
         };
         let expected = run_local_batch(
             &engine,
@@ -1430,7 +1461,8 @@ mod tests {
     fn connection_dispatch_requeue_without_engine() {
         let inner = Arc::new(ServerInner {
             platform: Platform::Toj,
-            theta_dim: 1,
+            engines: EngineBinaries::single("missing-engine"),
+            theta_dims: [1, 1],
             fingerprint: "fp".to_string(),
             addr: "127.0.0.1:1".parse().unwrap(),
             local_workers: 0,
@@ -1475,7 +1507,8 @@ mod tests {
     fn dispatch_work_and_submit_once_without_engine() {
         let inner = Arc::new(ServerInner {
             platform: Platform::Toj,
-            theta_dim: 1,
+            engines: EngineBinaries::single("missing-engine"),
+            theta_dims: [1, 1],
             fingerprint: "fp".to_string(),
             addr: "127.0.0.1:1".parse().unwrap(),
             local_workers: 0,

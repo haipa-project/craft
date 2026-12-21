@@ -8,13 +8,13 @@ mod wire;
 mod tests;
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::game::{BatchCallback, MatchError, MatchJob, MatchResult, Observer};
+use crate::game::{BatchCallback, EngineBinaries, MatchError, MatchJob, MatchResult, Observer};
 use crate::platform::Platform;
 use crate::progress::{ClientInfo, Reporter, Snapshot};
 
@@ -27,7 +27,7 @@ pub const CONNECT_VERSION: u32 = 1;
 pub struct ServerConfig {
     pub address: String,
     pub platform: Platform,
-    pub engine_binary: PathBuf,
+    pub engines: EngineBinaries,
     pub local_workers: usize,
     pub reserve: usize,
     pub reporter: Arc<dyn Reporter>,
@@ -104,7 +104,7 @@ pub struct ClientConfig {
     pub workers: usize,
     pub reserve: usize,
     pub max_retries: usize,
-    pub engine_binary: PathBuf,
+    pub engines: EngineBinaries,
     pub reporter: Arc<dyn Reporter>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -121,24 +121,36 @@ pub struct DiscoveredHost {
 }
 
 pub fn scan(binary: &Path, cancel: Arc<AtomicBool>) -> Result<Vec<DiscoveredHost>> {
-    scan::scan(binary, cancel)
+    scan::scan_engines(&EngineBinaries::single(binary.to_path_buf()), cancel)
+}
+
+pub fn scan_engines(
+    engines: &EngineBinaries,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<DiscoveredHost>> {
+    scan::scan_engines(engines, cancel)
 }
 
 pub fn compute_fingerprint(binary: &Path, platform: Platform) -> Result<String> {
     fingerprint::compute_fingerprint(binary, platform)
 }
 
+pub fn compute_engines_fingerprint(engines: &EngineBinaries, platform: Platform) -> Result<String> {
+    fingerprint::compute_engines_fingerprint(engines, platform)
+}
+
 #[cfg(test)]
-pub(crate) fn test_engine_binary() -> Option<PathBuf> {
+pub(crate) fn test_engine_binary() -> Option<std::path::PathBuf> {
     if let Ok(value) = std::env::var("HAIPA_ENGINE") {
         if !value.is_empty() {
-            let path = PathBuf::from(value);
+            let path = std::path::PathBuf::from(value);
             if path.is_file() {
                 return Some(path);
             }
         }
     }
-    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
+    let default =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
     if default.is_file() {
         return Some(default);
     }

@@ -8,10 +8,10 @@ fn main() -> ExitCode {
     let _ = ctrlc::set_handler(move || {
         signal_flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
-    match haipa_tune::cli::run(shutdown) {
+    match haipa_craft::cli::run(shutdown) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
-            eprintln!("haipa-tune: {error:#}");
+            eprintln!("haipa-craft: {error:#}");
             ExitCode::from(1)
         }
     }

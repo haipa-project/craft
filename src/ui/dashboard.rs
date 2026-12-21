@@ -20,7 +20,7 @@ use crate::compare::{self, CompareConfig};
 use crate::connect::{self, ClientConfig};
 use crate::engine::probe_engine;
 use crate::game::runner::default_threads;
-use crate::game::{MatchOptions, DEFAULT_ITERS};
+use crate::game::{EngineBinaries, MatchOptions, DEFAULT_BUDGET};
 use crate::live::MatchSnapshot;
 use crate::platform::Platform;
 use crate::progress::{BoardControl, Reporter, Snapshot};
@@ -149,7 +149,7 @@ fn page_title(page: Page) -> &'static str {
 fn page_description(page: Page) -> &'static str {
     match page {
         Page::Shared => {
-            "Configure settings shared by the operation tabs: engine binary, platform, search iterations, hosting and logging."
+            "Configure settings shared by the operation tabs: engine binary, platform, search budget, hosting and logging."
         }
         Page::Tune => {
             "Optimize theta parameters with CMA-ES against an anchor pool; checkpoints after every match so a run resumes from the state file."
@@ -175,7 +175,7 @@ fn page_at(index: usize) -> Page {
 }
 
 fn operation_title(page: Page) -> String {
-    format!("haipa-tune {}", page.as_str())
+    format!("haipa-craft {}", page.as_str())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,10 +235,10 @@ const SHARED_FIELDS: &[FieldDef] = &[
         "Game platform for Tune and Compare: toj, botris, or io. Left/Right cycles.",
     ),
     field(
-        "iters",
-        "Iterations",
+        "budget",
+        "Budget",
         FieldKind::OptionalInteger,
-        "Search iterations per move; beam width is iterations + 1. Higher is slower.",
+        "Search budget per move; beam width is budget + 1. Higher is slower.",
     ),
     field(
         "serve",
@@ -331,10 +331,34 @@ const COMPARE_FIELDS: &[FieldDef] = &[
         "First theta: defaults, zero, or a theta binary file. It also seeds the seat self-match baseline.",
     ),
     field(
+        "engine_first",
+        "Engine 1",
+        FieldKind::Engine,
+        "Engine binary for the first player. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
+    ),
+    field(
+        "budget_first",
+        "Budget 1",
+        FieldKind::OptionalInteger,
+        "Search budget per move for the first player. Empty uses the Shared Budget.",
+    ),
+    field(
         "theta_second",
         "Theta 2",
         FieldKind::Text,
         "Second theta: defaults, zero, or a theta binary file.",
+    ),
+    field(
+        "engine_second",
+        "Engine 2",
+        FieldKind::Engine,
+        "Engine binary for the second player. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
+    ),
+    field(
+        "budget_second",
+        "Budget 2",
+        FieldKind::OptionalInteger,
+        "Search budget per move for the second player. Empty uses the Shared Budget.",
     ),
     field(
         "games",
@@ -355,7 +379,7 @@ const CONNECT_FIELDS: &[FieldDef] = &[
         "address",
         "Address",
         FieldKind::Text,
-        "Host address to join, for example 127.0.0.1:4321. Use haipa-tune connect --scan on the CLI to discover hosts.",
+        "Host address to join, for example 127.0.0.1:4321. Use haipa-craft connect --scan on the CLI to discover hosts.",
     ),
     field(
         "workers",
@@ -374,6 +398,12 @@ const CONNECT_FIELDS: &[FieldDef] = &[
         "Retries",
         FieldKind::Integer,
         "Consecutive failed connection attempts before giving up. 0 retries forever.",
+    ),
+    field(
+        "engine_second",
+        "Engine 2",
+        FieldKind::Engine,
+        "Secondary engine binary for two-engine compare hosts. Left/Right, Enter or Space cycles through executable files; empty follows the Shared Engine selector.",
     ),
 ];
 
@@ -438,6 +468,19 @@ fn selected_engine_name(config: &TuiConfig) -> String {
     entries.first().cloned().unwrap_or_default()
 }
 
+fn effective_engine_override_name(config: &TuiConfig, override_name: &str) -> String {
+    let trimmed = override_name.trim();
+    if trimmed.is_empty() {
+        selected_engine_name(config)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn effective_budget(config: &TuiConfig, override_budget: Option<u64>) -> u64 {
+    override_budget.unwrap_or_else(|| config.shared.budget.unwrap_or(DEFAULT_BUDGET))
+}
+
 fn platform_text(platform: Platform) -> String {
     match platform {
         Platform::Toj => "Toj",
@@ -460,7 +503,7 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
         (Page::Shared, "engines_dir") => config.engines_dir.clone(),
         (Page::Shared, "engine") => selected_engine_name(config),
         (Page::Shared, "platform") => platform_text(config.shared.platform),
-        (Page::Shared, "iters") => config.shared.iters.unwrap_or(DEFAULT_ITERS).to_string(),
+        (Page::Shared, "budget") => config.shared.budget.unwrap_or(DEFAULT_BUDGET).to_string(),
         (Page::Shared, "serve") => bool_text(config.shared.serve),
         (Page::Shared, "listen") => config.shared.listen.clone(),
         (Page::Shared, "reserve") => config
@@ -483,7 +526,19 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
         (Page::Tune, "state") => config.tune.state.clone(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output.clone(),
         (Page::Compare, "theta_first") => config.compare.theta_first.clone(),
+        (Page::Compare, "engine_first") => {
+            effective_engine_override_name(config, &config.compare.engine_first)
+        }
+        (Page::Compare, "budget_first") => {
+            effective_budget(config, config.compare.budget_first).to_string()
+        }
         (Page::Compare, "theta_second") => config.compare.theta_second.clone(),
+        (Page::Compare, "engine_second") => {
+            effective_engine_override_name(config, &config.compare.engine_second)
+        }
+        (Page::Compare, "budget_second") => {
+            effective_budget(config, config.compare.budget_second).to_string()
+        }
         (Page::Compare, "games") => config.compare.games.to_string(),
         (Page::Compare, "seeds") => config.compare.seeds.clone(),
         (Page::Connect, "address") => config.connect.address.clone(),
@@ -494,6 +549,9 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
             .unwrap_or_else(|| effective_connect_workers(config))
             .to_string(),
         (Page::Connect, "retries") => config.connect.retries.to_string(),
+        (Page::Connect, "engine_second") => {
+            effective_engine_override_name(config, &config.connect.engine_second)
+        }
         _ => String::new(),
     }
 }
@@ -552,8 +610,18 @@ fn assign_text(
             {
                 config.engine.clear();
             }
+            for override_name in [
+                &mut config.compare.engine_first,
+                &mut config.compare.engine_second,
+                &mut config.connect.engine_second,
+            ] {
+                let trimmed = override_name.trim();
+                if !trimmed.is_empty() && !entries.iter().any(|name| name == trimmed) {
+                    override_name.clear();
+                }
+            }
         }
-        (Page::Shared, "iters") => config.shared.iters = parse_optional_integer(text)?,
+        (Page::Shared, "budget") => config.shared.budget = parse_optional_integer(text)?,
         (Page::Shared, "listen") => config.shared.listen = text.to_string(),
         (Page::Shared, "reserve") => config.shared.reserve = parse_optional_integer(text)?,
         (Page::Shared, "log") => config.shared.log = text.to_string(),
@@ -570,7 +638,13 @@ fn assign_text(
         (Page::Tune, "state") => config.tune.state = text.to_string(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output = text.to_string(),
         (Page::Compare, "theta_first") => config.compare.theta_first = text.to_string(),
+        (Page::Compare, "budget_first") => {
+            config.compare.budget_first = parse_optional_integer(text)?
+        }
         (Page::Compare, "theta_second") => config.compare.theta_second = text.to_string(),
+        (Page::Compare, "budget_second") => {
+            config.compare.budget_second = parse_optional_integer(text)?
+        }
         (Page::Compare, "games") => config.compare.games = parse_integer(text)?,
         (Page::Compare, "seeds") => config.compare.seeds = text.to_string(),
         (Page::Connect, "address") => config.connect.address = text.to_string(),
@@ -611,12 +685,25 @@ fn cycle_platform_field(config: &mut TuiConfig, page: Page, id: &str, forward: b
     true
 }
 
-fn cycle_engine_field(config: &mut TuiConfig, forward: bool) -> bool {
+fn cycle_engine_field(config: &mut TuiConfig, page: Page, id: &str, forward: bool) -> bool {
     let entries = discover_engine_names(&config.engines_dir);
     if entries.is_empty() {
         return false;
     }
-    let current = selected_engine_name(config);
+    let shared = selected_engine_name(config);
+    let current = match (page, id) {
+        (Page::Shared, "engine") => shared.clone(),
+        (Page::Compare, "engine_first") => {
+            effective_engine_override_name(config, &config.compare.engine_first)
+        }
+        (Page::Compare, "engine_second") => {
+            effective_engine_override_name(config, &config.compare.engine_second)
+        }
+        (Page::Connect, "engine_second") => {
+            effective_engine_override_name(config, &config.connect.engine_second)
+        }
+        _ => return false,
+    };
     let index = entries
         .iter()
         .position(|name| name == &current)
@@ -626,7 +713,32 @@ fn cycle_engine_field(config: &mut TuiConfig, forward: bool) -> bool {
     } else {
         (index + entries.len() - 1) % entries.len()
     };
-    config.engine = entries[next].clone();
+    let chosen = entries[next].clone();
+    match (page, id) {
+        (Page::Shared, "engine") => config.engine = chosen,
+        (Page::Compare, "engine_first") => {
+            config.compare.engine_first = if chosen == shared {
+                String::new()
+            } else {
+                chosen
+            };
+        }
+        (Page::Compare, "engine_second") => {
+            config.compare.engine_second = if chosen == shared {
+                String::new()
+            } else {
+                chosen
+            };
+        }
+        (Page::Connect, "engine_second") => {
+            config.connect.engine_second = if chosen == shared {
+                String::new()
+            } else {
+                chosen
+            };
+        }
+        _ => return false,
+    }
     true
 }
 
@@ -834,6 +946,56 @@ impl Dashboard {
         }
     }
 
+    fn resolve_engine_override(
+        &self,
+        label: &str,
+        override_name: &str,
+        fallback: &Path,
+    ) -> std::result::Result<PathBuf, String> {
+        let trimmed = override_name.trim();
+        if trimmed.is_empty() {
+            return Ok(fallback.to_path_buf());
+        }
+        let dir = engines_dir_path(&self.config.engines_dir);
+        let path = dir.join(trimmed);
+        if is_executable_file(&path) {
+            Ok(path)
+        } else {
+            Err(format!(
+                "{label} binary {trimmed} is not executable in {}",
+                dir.display()
+            ))
+        }
+    }
+
+    fn run_engines(&self, page: Page) -> std::result::Result<EngineBinaries, String> {
+        let primary = self.effective_engine()?;
+        match page {
+            Page::Compare => {
+                let first = self.resolve_engine_override(
+                    "Engine 1",
+                    &self.config.compare.engine_first,
+                    &primary,
+                )?;
+                let second = self.resolve_engine_override(
+                    "Engine 2",
+                    &self.config.compare.engine_second,
+                    &primary,
+                )?;
+                Ok(EngineBinaries::pair(first, second))
+            }
+            Page::Connect => {
+                let second = self.resolve_engine_override(
+                    "Engine 2",
+                    &self.config.connect.engine_second,
+                    &primary,
+                )?;
+                Ok(EngineBinaries::pair(primary, second))
+            }
+            Page::Shared | Page::Tune => Ok(EngineBinaries::single(primary)),
+        }
+    }
+
     fn set_status(&mut self, kind: StatusKind, text: impl Into<String>) {
         self.status = Some(StatusMessage {
             kind,
@@ -939,7 +1101,7 @@ impl Dashboard {
                 }
             }
             FieldKind::Engine => {
-                if cycle_engine_field(&mut self.config, true) {
+                if cycle_engine_field(&mut self.config, self.page, field.id, true) {
                     self.status = None;
                 }
             }
@@ -968,7 +1130,7 @@ impl Dashboard {
                 }
             }
             FieldKind::Engine => {
-                if cycle_engine_field(&mut self.config, true) {
+                if cycle_engine_field(&mut self.config, self.page, field.id, true) {
                     self.status = None;
                 }
             }
@@ -984,7 +1146,7 @@ impl Dashboard {
             FieldKind::Platform => {
                 cycle_platform_field(&mut self.config, self.page, field.id, forward)
             }
-            FieldKind::Engine => cycle_engine_field(&mut self.config, forward),
+            FieldKind::Engine => cycle_engine_field(&mut self.config, self.page, field.id, forward),
             _ => false,
         };
         if changed {
@@ -1174,8 +1336,8 @@ impl Dashboard {
             );
             return;
         }
-        let engine = match self.effective_engine() {
-            Ok(engine) => engine,
+        let engines = match self.run_engines(page) {
+            Ok(engines) => engines,
             Err(message) => {
                 self.set_status(StatusKind::Error, message);
                 return;
@@ -1200,7 +1362,7 @@ impl Dashboard {
         let config = self.config.clone();
         let handle = thread::Builder::new()
             .name("dashboard-operation".to_string())
-            .spawn(move || run_worker(page, config, engine, reporter, worker_cancel));
+            .spawn(move || run_worker(page, config, engines, reporter, worker_cancel));
         match handle {
             Ok(handle) => {
                 self.status = None;
@@ -1451,18 +1613,18 @@ fn reporter_with_log_file(path: &str, reporter: Arc<dyn Reporter>) -> Result<Arc
 fn run_worker(
     page: Page,
     config: TuiConfig,
-    engine: PathBuf,
+    engines: EngineBinaries,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     match page {
         Page::Shared => bail!("shared settings cannot be run directly"),
-        Page::Tune => run_tune_worker(config.shared, config.tune, engine, reporter, cancel),
+        Page::Tune => run_tune_worker(config.shared, config.tune, engines.first, reporter, cancel),
         Page::Compare => {
-            run_compare_worker(config.shared, config.compare, engine, reporter, cancel)
+            run_compare_worker(config.shared, config.compare, engines, reporter, cancel)
         }
         Page::Connect => {
-            run_connect_worker(config.shared, config.connect, engine, reporter, cancel)
+            run_connect_worker(config.shared, config.connect, engines, reporter, cancel)
         }
     }
 }
@@ -1497,20 +1659,31 @@ fn run_tune_worker(
 fn run_compare_worker(
     shared: SharedPrefs,
     prefs: ComparePrefs,
-    engine: PathBuf,
+    engines: EngineBinaries,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     let reporter = reporter_with_log_file(&shared.log, reporter)?;
-    let handshake = probe_engine(&engine)?;
-    let info = handshake
+    let handshake = probe_engine(&engines.first)?;
+    let first_info = handshake
         .platform(shared.platform)
         .map_err(anyhow::Error::msg)?;
+    let second_handshake = match &engines.second {
+        Some(binary) => Some(probe_engine(binary)?),
+        None => None,
+    };
+    let second_info = match &second_handshake {
+        Some(handshake) => handshake
+            .platform(shared.platform)
+            .map_err(anyhow::Error::msg)?,
+        None => first_info,
+    };
     let config = build_compare_config(
         &shared,
         &prefs,
-        engine,
-        &info.default_theta,
+        engines,
+        &first_info.default_theta,
+        &second_info.default_theta,
         reporter,
         cancel,
     )?;
@@ -1521,18 +1694,18 @@ fn run_compare_worker(
 fn run_connect_worker(
     shared: SharedPrefs,
     prefs: ConnectPrefs,
-    engine: PathBuf,
+    engines: EngineBinaries,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     let reporter = reporter_with_log_file(&shared.log, reporter)?;
-    let config = build_client_config(&prefs, engine, reporter, cancel)?;
+    let config = build_client_config(&prefs, engines, reporter, cancel)?;
     connect::run_client(config)
 }
 
-fn build_match_options(iters: Option<u64>) -> Result<MatchOptions> {
+fn build_match_options(budget: Option<u64>) -> Result<MatchOptions> {
     let options = MatchOptions {
-        iters: iters.unwrap_or(DEFAULT_ITERS),
+        budget: budget.unwrap_or(DEFAULT_BUDGET),
         ..MatchOptions::default()
     };
     options.validate().map_err(anyhow::Error::msg)?;
@@ -1607,7 +1780,7 @@ fn build_tuner_config(
         .map_err(|errors| anyhow!("invalid tune preferences: {}", errors.join("; ")))?;
     let center = optional_theta_spec(&prefs.center, default_theta)?;
     let anchor = optional_theta_spec(&prefs.anchor, default_theta)?;
-    let match_options = build_match_options(shared.iters)?;
+    let match_options = build_match_options(shared.budget)?;
     let (listen, reserve) = resolve_listen(shared.serve, &shared.listen, shared.reserve)?;
     let anchor_output = if prefs.anchor_output.trim().is_empty() {
         None
@@ -1639,8 +1812,9 @@ fn build_tuner_config(
 fn build_compare_config(
     shared: &SharedPrefs,
     prefs: &ComparePrefs,
-    engine: PathBuf,
-    default_theta: &[f64],
+    engines: EngineBinaries,
+    default_theta_first: &[f64],
+    default_theta_second: &[f64],
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<CompareConfig> {
@@ -1650,17 +1824,20 @@ fn build_compare_config(
     prefs
         .validate()
         .map_err(|errors| anyhow!("invalid compare preferences: {}", errors.join("; ")))?;
-    let first_theta = required_theta_spec(&prefs.theta_first, default_theta)
+    let first_theta = required_theta_spec(&prefs.theta_first, default_theta_first)
         .context("cannot resolve first theta")?;
-    let second_theta = required_theta_spec(&prefs.theta_second, default_theta)
+    let second_theta = required_theta_spec(&prefs.theta_second, default_theta_second)
         .context("cannot resolve second theta")?;
-    let match_options = build_match_options(shared.iters)?;
+    let mut match_options = build_match_options(shared.budget)?;
+    match_options.budget_first = prefs.budget_first;
+    match_options.budget_second = prefs.budget_second;
+    match_options.validate().map_err(anyhow::Error::msg)?;
     let seeds = seed_list(&prefs.seeds)?;
     let games = usize::try_from(prefs.games).context("games does not fit this platform")?;
     let (listen, reserve) = resolve_listen(shared.serve, &shared.listen, shared.reserve)?;
     Ok(CompareConfig {
         platform: shared.platform,
-        engine_binary: engine,
+        engines,
         first_theta,
         second_theta,
         games,
@@ -1676,7 +1853,7 @@ fn build_compare_config(
 
 fn build_client_config(
     prefs: &ConnectPrefs,
-    engine: PathBuf,
+    engines: EngineBinaries,
     reporter: Arc<dyn Reporter>,
     cancel: Arc<AtomicBool>,
 ) -> Result<ClientConfig> {
@@ -1704,7 +1881,7 @@ fn build_client_config(
         workers,
         reserve,
         max_retries: prefs.retries as usize,
-        engine_binary: engine,
+        engines,
         reporter,
         cancel,
     })
@@ -1916,7 +2093,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &Dashboard) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let mut spans = vec![Span::styled("haipa-tune", theme::title_style())];
+    let mut spans = vec![Span::styled("haipa-craft", theme::title_style())];
     for (index, page) in Page::ALL.iter().enumerate() {
         spans.push(Span::raw("  ".to_string()));
         let label = format!("{} {}", index + 1, page_title(*page));

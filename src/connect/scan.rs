@@ -7,18 +7,19 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
+use crate::game::EngineBinaries;
 use crate::platform::Platform;
 
 use super::wire::{EmptyParams, ProbeReply, RpcClient, METHOD_PROBE};
-use super::{compute_fingerprint, DiscoveredHost, CONNECT_VERSION};
+use super::{compute_engines_fingerprint, DiscoveredHost, CONNECT_VERSION};
 
 const SCAN_TIMEOUT: Duration = Duration::from_millis(300);
 const SCAN_PARALLEL: usize = 64;
 const OUTBOUND_TARGET: &str = "8.8.8.8:53";
 const DEFAULT_PORT: u16 = 4321;
 
-pub fn scan(
-    binary: &std::path::Path,
+pub fn scan_engines(
+    engines: &EngineBinaries,
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<Vec<DiscoveredHost>> {
     if cancel.load(Ordering::Relaxed) {
@@ -26,7 +27,7 @@ pub fn scan(
     }
     let subnets = local_subnets()?;
     let addresses = subnet_addrs(&subnets, DEFAULT_PORT);
-    probe_addrs(binary, &addresses, cancel)
+    probe_addrs(engines, &addresses, cancel)
 }
 
 fn subnet_base(ip: Ipv4Addr) -> [u8; 3] {
@@ -132,7 +133,7 @@ fn probe_host(addr: SocketAddr, timeout: Duration) -> Option<ProbeReply> {
 }
 
 fn probe_addrs(
-    binary: &std::path::Path,
+    engines: &EngineBinaries,
     addresses: &[SocketAddr],
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<Vec<DiscoveredHost>> {
@@ -165,7 +166,7 @@ fn probe_addrs(
                     if let Some(entry) = cache.get(&reply.platform) {
                         entry.clone()
                     } else {
-                        let computed = compute_fingerprint(binary, reply.platform)
+                        let computed = compute_engines_fingerprint(engines, reply.platform)
                             .map_err(|error| error.to_string());
                         cache.insert(reply.platform, computed.clone());
                         computed

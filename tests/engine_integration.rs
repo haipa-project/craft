@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use haipa_tune::engine::{probe_engine, EngineClient};
-use haipa_tune::game::runner::run_batch;
-use haipa_tune::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
-use haipa_tune::platform::Platform;
+use haipa_craft::engine::{probe_engine, EngineClient};
+use haipa_craft::game::runner::run_batch;
+use haipa_craft::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
+use haipa_craft::platform::Platform;
 
 fn engine_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("HAIPA_ENGINE") {
@@ -56,7 +56,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
     let handshake = probe_engine(&binary).expect("engine probe");
     let options = MatchOptions {
         moves: 8,
-        iters: 20,
+        budget: 20,
         maxdepth: 4,
         ..MatchOptions::default()
     };
@@ -123,6 +123,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
             seed_second: 7,
             options: options.clone(),
             label: format!("mirror-{platform}"),
+            ..MatchJob::default()
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let first = run_batch(
@@ -225,7 +226,7 @@ fn zero_theta_top_edge_placements_match_cpp() {
             },
         ),
     ];
-    for (platform, moves, iters, maxdepth, seed_first, seed_second, first, second) in cases {
+    for (platform, moves, budget, maxdepth, seed_first, seed_second, first, second) in cases {
         let dim = handshake.platform(platform).unwrap().theta_dim;
         let theta = vec![0.0; dim];
         let job = MatchJob {
@@ -236,11 +237,12 @@ fn zero_theta_top_edge_placements_match_cpp() {
             seed_second,
             options: MatchOptions {
                 moves,
-                iters,
+                budget,
                 maxdepth,
                 ..MatchOptions::default()
             },
             label: String::new(),
+            ..MatchJob::default()
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let results = run_batch(&binary, std::slice::from_ref(&job), 1, cancel, None, None)

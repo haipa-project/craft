@@ -15,7 +15,7 @@ use crate::protocol::{
 };
 use crate::theta::validate_theta;
 
-pub const CLIENT_NAME: &str = "haipa-tune";
+pub const CLIENT_NAME: &str = "haipa-craft";
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn engine_binary(explicit: Option<PathBuf>) -> PathBuf {

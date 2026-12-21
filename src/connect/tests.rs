@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::engine::probe_engine;
-use crate::game::runner::run_batch as run_local_batch;
-use crate::game::{BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions};
+use crate::game::runner::{run_batch as run_local_batch, run_batch_engines};
+use crate::game::{
+    BatchCallback, BatchUpdate, EngineBinaries, EngineSlot, MatchError, MatchJob, MatchOptions,
+};
 use crate::platform::Platform;
 use crate::progress::{Reporter, Snapshot};
 
@@ -101,7 +103,7 @@ fn fixture(
     engine: &Path,
     platform: Platform,
     moves: u64,
-    iters: u64,
+    budget: u64,
     maxdepth: u64,
 ) -> Vec<MatchJob> {
     let handshake = probe_engine(engine).expect("engine handshake");
@@ -111,7 +113,7 @@ fn fixture(
     second[0] += 0.1;
     let options = MatchOptions {
         moves,
-        iters,
+        budget,
         maxdepth,
         ..MatchOptions::default()
     };
@@ -124,6 +126,7 @@ fn fixture(
             seed_second: 12,
             options: options.clone(),
             label: "first".to_string(),
+            ..MatchJob::default()
         },
         MatchJob {
             platform,
@@ -133,6 +136,7 @@ fn fixture(
             seed_second: 14,
             options: options.clone(),
             label: "second".to_string(),
+            ..MatchJob::default()
         },
         MatchJob {
             platform,
@@ -142,6 +146,7 @@ fn fixture(
             seed_second: 16,
             options,
             label: "third".to_string(),
+            ..MatchJob::default()
         },
     ]
 }
@@ -189,7 +194,7 @@ fn remote_dispatch_matches_local_results() {
     let server = Server::listen(ServerConfig {
         address: "127.0.0.1:0".to_string(),
         platform: Platform::Toj,
-        engine_binary: engine.clone(),
+        engines: EngineBinaries::single(engine.clone()),
         local_workers: 0,
         reserve: 2,
         reporter,
@@ -207,7 +212,7 @@ fn remote_dispatch_matches_local_results() {
             workers: 2,
             reserve: 2,
             max_retries: 0,
-            engine_binary: helper_engine,
+            engines: EngineBinaries::single(helper_engine),
             reporter: helper_reporter,
             cancel: helper_cancel_flag,
         });
@@ -324,7 +329,7 @@ fn raw_protocol_requeue_and_stop_probe() {
     let server = Server::listen(ServerConfig {
         address: "127.0.0.1:0".to_string(),
         platform: Platform::Toj,
-        engine_binary: engine.clone(),
+        engines: EngineBinaries::single(engine.clone()),
         local_workers: 0,
         reserve: 1,
         reporter,
@@ -447,7 +452,7 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(job["seed_first"], 11);
     assert_eq!(job["seed_second"], 12);
     assert_eq!(job["options"]["moves"], 20);
-    assert_eq!(job["options"]["iters"], 20);
+    assert_eq!(job["options"]["budget"], 20);
     assert_eq!(job["options"]["maxdepth"], 6);
     assert!(recorder.contains("delegated match 1"));
     let error_submit = raw.request(
@@ -498,7 +503,7 @@ fn raw_protocol_requeue_and_stop_probe() {
             workers: 1,
             reserve: 1,
             max_retries: 0,
-            engine_binary: helper_engine,
+            engines: EngineBinaries::single(helper_engine),
             reporter: helper_reporter,
             cancel: helper_cancel_flag,
         });
@@ -581,7 +586,7 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
     let server = Server::listen(ServerConfig {
         address: "127.0.0.1:0".to_string(),
         platform: Platform::Toj,
-        engine_binary: engine.clone(),
+        engines: EngineBinaries::single(engine.clone()),
         local_workers: 2,
         reserve: 2,
         reporter,
@@ -634,7 +639,7 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
 
     let mut long_job = jobs[0].clone();
     long_job.options.moves = 400;
-    long_job.options.iters = 100;
+    long_job.options.budget = 100;
     long_job.options.maxdepth = 6;
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_flag = cancel.clone();
@@ -680,6 +685,106 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
 }
 
 #[test]
+fn remote_dispatch_uses_secondary_engine_and_budget() {
+    let Some(engine) = test_engine_binary() else {
+        println!("skipping secondary engine dispatch test: no haipa_engine binary available");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("engine_a");
+    let second = directory.path().join("engine_b");
+    std::fs::copy(&engine, &first).unwrap();
+    std::fs::copy(&engine, &second).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let engines = EngineBinaries::pair(first.clone(), second.clone());
+    let (recorder, reporter) = reporter_pair();
+    let server = Server::listen(ServerConfig {
+        address: "127.0.0.1:0".to_string(),
+        platform: Platform::Toj,
+        engines: engines.clone(),
+        local_workers: 0,
+        reserve: 2,
+        reporter,
+    })
+    .unwrap();
+    let (helper_recorder, helper_reporter) = reporter_pair();
+    let helper_cancel = Arc::new(AtomicBool::new(false));
+    let helper_cancel_flag = helper_cancel.clone();
+    let (helper_tx, helper_rx) = mpsc::channel();
+    let helper_addr = server.addr().to_string();
+    let helper_engines = engines.clone();
+    thread::spawn(move || {
+        let result = run_client(ClientConfig {
+            address: helper_addr,
+            workers: 1,
+            reserve: 1,
+            max_retries: 0,
+            engines: helper_engines,
+            reporter: helper_reporter,
+            cancel: helper_cancel_flag,
+        });
+        let _ = helper_tx.send(result);
+    });
+    wait_for(
+        || server.stats().workers == 1 && server.stats().clients == 1,
+        "helper did not join two-engine host",
+    );
+    let handshake = probe_engine(&first).unwrap();
+    let theta = handshake
+        .platform(Platform::Toj)
+        .unwrap()
+        .default_theta
+        .clone();
+    let job = MatchJob {
+        platform: Platform::Toj,
+        theta_first: theta.clone(),
+        theta_second: theta,
+        seed_first: 11,
+        seed_second: 12,
+        options: MatchOptions {
+            moves: 8,
+            budget: 10,
+            budget_first: Some(2),
+            budget_second: Some(3),
+            maxdepth: 1,
+            ..MatchOptions::default()
+        },
+        label: "pair".to_string(),
+        engine_first: EngineSlot::Primary,
+        engine_second: EngineSlot::Secondary,
+    };
+    let expected = run_batch_engines(
+        &engines,
+        std::slice::from_ref(&job),
+        1,
+        Arc::new(AtomicBool::new(false)),
+        None,
+        None,
+    )
+    .unwrap();
+    let results = server
+        .run_batch(vec![job], None, None, Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    assert_eq!(results, expected);
+    wait_for(
+        || helper_recorder.contains("reported match 1"),
+        "helper did not report secondary-engine match",
+    );
+    assert!(recorder.contains("match 1 result from"));
+    server.close();
+    helper_cancel.store(true, Ordering::SeqCst);
+    helper_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("helper did not stop")
+        .expect("helper failed on cancel");
+}
+
+#[test]
 fn helper_rejects_fingerprint_mismatch() {
     let Some(engine) = test_engine_binary() else {
         println!("skipping helper fingerprint test: no haipa_engine binary available");
@@ -710,7 +815,7 @@ fn helper_rejects_fingerprint_mismatch() {
         workers: 1,
         reserve: 1,
         max_retries: 0,
-        engine_binary: engine,
+        engines: EngineBinaries::single(engine),
         reporter: Arc::new(crate::progress::DiscardReporter),
         cancel: Arc::new(AtomicBool::new(false)),
     })

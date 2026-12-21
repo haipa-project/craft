@@ -11,7 +11,7 @@ use crate::rules::{
 };
 use crate::theta::validate_theta;
 
-use super::{MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
+use super::{EngineSlot, MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -194,21 +194,81 @@ impl<R: PlatformRules> PlayerRuntime<R> {
     }
 }
 
+enum SeatEngines<'a> {
+    Shared(&'a mut EngineClient),
+    Split {
+        first: &'a mut EngineClient,
+        second: &'a mut EngineClient,
+    },
+}
+
+impl SeatEngines<'_> {
+    fn first(&mut self) -> &mut EngineClient {
+        match self {
+            Self::Shared(engine) => engine,
+            Self::Split { first, .. } => first,
+        }
+    }
+
+    fn second(&mut self) -> &mut EngineClient {
+        match self {
+            Self::Shared(engine) => engine,
+            Self::Split { second, .. } => second,
+        }
+    }
+}
+
+fn seat_engines<'a>(
+    first_engine: &'a mut EngineClient,
+    second_engine: Option<&'a mut EngineClient>,
+    job: &MatchJob,
+) -> Result<SeatEngines<'a>, MatchError> {
+    let missing = || {
+        MatchError::Invalid(format!(
+            "match job requires the secondary engine binary for seat slots {:?}/{:?}",
+            job.engine_first, job.engine_second
+        ))
+    };
+    match (job.engine_first, job.engine_second) {
+        (EngineSlot::Primary, EngineSlot::Primary) => Ok(SeatEngines::Shared(first_engine)),
+        (EngineSlot::Secondary, EngineSlot::Secondary) => match second_engine {
+            Some(second) => Ok(SeatEngines::Shared(second)),
+            None => Err(missing()),
+        },
+        (EngineSlot::Primary, EngineSlot::Secondary) => match second_engine {
+            Some(second) => Ok(SeatEngines::Split {
+                first: first_engine,
+                second,
+            }),
+            None => Err(missing()),
+        },
+        (EngineSlot::Secondary, EngineSlot::Primary) => match second_engine {
+            Some(second) => Ok(SeatEngines::Split {
+                first: second,
+                second: first_engine,
+            }),
+            None => Err(missing()),
+        },
+    }
+}
+
 pub fn execute_job(
-    engine: &mut EngineClient,
+    first_engine: &mut EngineClient,
+    second_engine: Option<&mut EngineClient>,
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
 ) -> Result<MatchResult, MatchError> {
+    let engines = seat_engines(first_engine, second_engine, job)?;
     match job.platform {
-        Platform::Toj => play_match::<TojRules>(engine, job, cancel, observer),
-        Platform::Botris => play_match::<BotrisRules>(engine, job, cancel, observer),
-        Platform::Io => play_match::<IoRules>(engine, job, cancel, observer),
+        Platform::Toj => play_match::<TojRules>(engines, job, cancel, observer),
+        Platform::Botris => play_match::<BotrisRules>(engines, job, cancel, observer),
+        Platform::Io => play_match::<IoRules>(engines, job, cancel, observer),
     }
 }
 
-pub fn play_match<R: PlatformRules>(
-    engine: &mut EngineClient,
+fn play_match<R: PlatformRules>(
+    mut engines: SeatEngines<'_>,
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
@@ -221,24 +281,32 @@ pub fn play_match<R: PlatformRules>(
         )));
     }
     job.options.validate().map_err(MatchError::Invalid)?;
-    let info = engine
+    let first_info = engines
+        .first()
         .platform_info(job.platform)
-        .map_err(MatchError::Engine)?;
-    validate_theta(&job.theta_first, info.theta_dim)
+        .map_err(MatchError::Engine)?
+        .clone();
+    let second_info = engines
+        .second()
+        .platform_info(job.platform)
+        .map_err(MatchError::Engine)?
+        .clone();
+    validate_theta(&job.theta_first, first_info.theta_dim)
         .map_err(|error| MatchError::Invalid(error.to_string()))?;
-    validate_theta(&job.theta_second, info.theta_dim)
+    validate_theta(&job.theta_second, second_info.theta_dim)
         .map_err(|error| MatchError::Invalid(error.to_string()))?;
     let first_options = job
         .options
-        .seat_options(info, Seat::First)
+        .seat_options(&first_info, Seat::First)
         .map_err(MatchError::Invalid)?;
     let second_options = job
         .options
-        .seat_options(info, Seat::Second)
+        .seat_options(&second_info, Seat::Second)
         .map_err(MatchError::Invalid)?;
     let first_session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let second_session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-    engine
+    engines
+        .first()
         .open_session(&SessionOpenParams {
             session: first_session,
             platform: job.platform,
@@ -247,19 +315,19 @@ pub fn play_match<R: PlatformRules>(
         })
         .with_context(|| format!("opening first {} session", job.platform))
         .map_err(MatchError::Engine)?;
-    if let Err(error) = engine.open_session(&SessionOpenParams {
+    if let Err(error) = engines.second().open_session(&SessionOpenParams {
         session: second_session,
         platform: job.platform,
         theta: job.theta_second.clone(),
         options: second_options.clone(),
     }) {
-        let _ = engine.close_session(first_session);
+        let _ = engines.first().close_session(first_session);
         return Err(MatchError::Engine(
             error.context(format!("opening second {} session", job.platform)),
         ));
     }
     let played = play_turns::<R>(
-        engine,
+        &mut engines,
         job,
         first_session,
         second_session,
@@ -268,8 +336,8 @@ pub fn play_match<R: PlatformRules>(
         cancel,
         observer,
     );
-    let first_close = engine.close_session(first_session);
-    let second_close = engine.close_session(second_session);
+    let first_close = engines.first().close_session(first_session);
+    let second_close = engines.second().close_session(second_session);
     match played {
         Ok(result) => {
             first_close.map_err(MatchError::Engine)?;
@@ -282,7 +350,7 @@ pub fn play_match<R: PlatformRules>(
 
 #[allow(clippy::too_many_arguments)]
 fn play_turns<R: PlatformRules>(
-    engine: &mut EngineClient,
+    engines: &mut SeatEngines<'_>,
     job: &MatchJob,
     first_session: u64,
     second_session: u64,
@@ -301,7 +369,7 @@ fn play_turns<R: PlatformRules>(
         }
         first.stream.fill::<R>(first.lookahead);
         second.stream.fill::<R>(second.lookahead);
-        let first_attack = first.take_move(engine, cancel)?;
+        let first_attack = first.take_move(engines.first(), cancel)?;
         if R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
         }
@@ -309,7 +377,7 @@ fn play_turns<R: PlatformRules>(
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
-        let second_attack = second.take_move(engine, cancel)?;
+        let second_attack = second.take_move(engines.second(), cancel)?;
         first.receive(second_attack);
         if !R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
@@ -374,7 +442,7 @@ mod tests {
     #[test]
     fn snapshot_keeps_hold_and_preview() {
         let options = SeatOptions {
-            iters: 100,
+            budget: 100,
             maxdepth: 6,
             sigma: 3.0,
             peak: 0.75,

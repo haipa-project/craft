@@ -607,7 +607,7 @@ fn table_formats_rows_and_sorts_by_score_and_app() {
 fn jobs_assign_seats_seeds_labels_and_halves() {
     let options = MatchOptions {
         moves: 7,
-        iters: 123,
+        budget: 123,
         maxdepth: 2,
         ..MatchOptions::default()
     };
@@ -1358,7 +1358,7 @@ fn engine_tuner_listen_matches_local() {
     let directory = tempfile::tempdir().unwrap();
     let options = MatchOptions {
         moves: 8,
-        iters: 1,
+        budget: 1,
         maxdepth: 1,
         ..MatchOptions::default()
     };
@@ -1436,7 +1436,7 @@ fn engine_tuner_resume_cancel_and_validation() {
     let population = DefaultPopulationSize(dim);
     let options = MatchOptions {
         moves: 20,
-        iters: 20,
+        budget: 20,
         maxdepth: 2,
         ..MatchOptions::default()
     };

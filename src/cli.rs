@@ -10,7 +10,7 @@ use crate::compare::CompareConfig;
 use crate::connect::{self, ClientConfig};
 use crate::engine::{engine_binary, probe_engine};
 use crate::game::runner::default_threads;
-use crate::game::MatchOptions;
+use crate::game::{EngineBinaries, MatchOptions};
 use crate::platform::Platform;
 use crate::progress::{PlainReporter, Reporter};
 use crate::theta::{resolve_theta, validate_theta};
@@ -18,7 +18,7 @@ use crate::tuner::{self, TunerConfig};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "haipa-tune",
+    name = "haipa-craft",
     version,
     about = "Tuner, comparison, distribution and TUI for haipa Tetris engines"
 )]
@@ -47,7 +47,7 @@ enum Command {
 #[derive(Args, Debug)]
 struct SearchFlags {
     #[arg(long, help = "Base search iteration budget")]
-    iters: Option<u64>,
+    budget: Option<u64>,
     #[arg(long, help = "Maximum turns per match")]
     moves: Option<u64>,
     #[arg(long, help = "Base search depth")]
@@ -111,14 +111,38 @@ struct CompareArgs {
     games: usize,
     #[arg(value_name = "SEEDS")]
     seeds: Option<String>,
-    #[arg(value_name = "ITERS_FIRST")]
-    iters_first: Option<u64>,
-    #[arg(value_name = "ITERS_SECOND")]
-    iters_second: Option<u64>,
+    #[arg(value_name = "BUDGET_FIRST")]
+    budget_first_pos: Option<u64>,
+    #[arg(value_name = "BUDGET_SECOND")]
+    budget_second_pos: Option<u64>,
     #[arg(long, default_value = "toj")]
     platform: Platform,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Engine binary for the first player (default: --engine)"
+    )]
+    engine_first: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Engine binary for the second player (default: --engine)"
+    )]
+    engine_second: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Search budget per move for the first player (default: --budget)"
+    )]
+    budget_first: Option<u64>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Search budget per move for the second player (default: --budget)"
+    )]
+    budget_second: Option<u64>,
     #[arg(long, help = "Base search iteration budget")]
-    iters: Option<u64>,
+    budget: Option<u64>,
     #[arg(long, help = "Turns per match")]
     moves: Option<u64>,
     #[arg(long)]
@@ -161,6 +185,12 @@ struct ConnectArgs {
     address: Option<String>,
     #[arg(long, help = "Concurrent matches; omitted uses cpu_count - 1")]
     workers: Option<usize>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Second engine binary for two-engine compare hosts (default: --engine)"
+    )]
+    engine_second: Option<PathBuf>,
     #[arg(long, value_name = "N")]
     reserve: Option<usize>,
     #[arg(
@@ -212,7 +242,7 @@ where
             Ok(()) if shutdown.load(Ordering::SeqCst) => Ok(130),
             Ok(()) => Ok(0),
             Err(_error) if shutdown.load(Ordering::SeqCst) => {
-                eprintln!("haipa-tune: interrupted");
+                eprintln!("haipa-craft: interrupted");
                 Ok(130)
             }
             Err(error) => Err(error),
@@ -225,8 +255,8 @@ fn resolve_search_flags(flags: &SearchFlags) -> Result<MatchOptions> {
     if let Some(value) = flags.moves {
         options.moves = value;
     }
-    if let Some(value) = flags.iters {
-        options.iters = value;
+    if let Some(value) = flags.budget {
+        options.budget = value;
     }
     if let Some(value) = flags.maxdepth {
         options.maxdepth = value;
@@ -313,7 +343,7 @@ fn run_tune(
         reporter: Arc::new(PlainReporter),
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    let title = "haipa-tune tune";
+    let title = "haipa-craft tune";
     execute_operation(title, plain, shutdown, move |reporter, cancel| {
         let mut config = config;
         config.reporter = reporter;
@@ -351,15 +381,21 @@ fn run_compare(
     if args.games == 0 {
         bail!("games must be positive");
     }
+    if args.budget_first.is_some() && args.budget_first_pos.is_some() {
+        bail!("first player budget was given both positionally and with --budget-first");
+    }
+    if args.budget_second.is_some() && args.budget_second_pos.is_some() {
+        bail!("second player budget was given both positionally and with --budget-second");
+    }
     let mut options = MatchOptions::default();
     if let Some(value) = args.moves {
         options.moves = value;
     }
-    if let Some(value) = args.iters {
-        options.iters = value;
+    if let Some(value) = args.budget {
+        options.budget = value;
     }
-    options.iters_first = args.iters_first;
-    options.iters_second = args.iters_second;
+    options.budget_first = args.budget_first.or(args.budget_first_pos);
+    options.budget_second = args.budget_second.or(args.budget_second_pos);
     options.maxdepth_first = args.maxdepth_first;
     options.maxdepth_second = args.maxdepth_second;
     options.sigma_first = args.sigma_first;
@@ -381,20 +417,33 @@ fn run_compare(
         }
         None => None,
     };
-    let handshake = probe_engine(&engine)?;
-    let info = handshake
+    let engine_first = args.engine_first.unwrap_or_else(|| engine.clone());
+    let engine_second = args.engine_second.unwrap_or(engine);
+    let engines = EngineBinaries::pair(engine_first, engine_second);
+    let handshake = probe_engine(&engines.first)?;
+    let first_info = handshake
         .platform(args.platform)
         .map_err(anyhow::Error::msg)?;
-    let first_theta = resolve_theta(&args.first, &info.default_theta)
+    let second_handshake = match &engines.second {
+        Some(binary) => Some(probe_engine(binary)?),
+        None => None,
+    };
+    let second_info = match &second_handshake {
+        Some(handshake) => handshake
+            .platform(args.platform)
+            .map_err(anyhow::Error::msg)?,
+        None => first_info,
+    };
+    let first_theta = resolve_theta(&args.first, &first_info.default_theta)
         .with_context(|| format!("cannot resolve first theta {}", args.first))?;
-    let second_theta = resolve_theta(&args.second, &info.default_theta)
+    let second_theta = resolve_theta(&args.second, &second_info.default_theta)
         .with_context(|| format!("cannot resolve second theta {}", args.second))?;
-    validate_theta(&first_theta, info.theta_dim)?;
-    validate_theta(&second_theta, info.theta_dim)?;
+    validate_theta(&first_theta, first_info.theta_dim)?;
+    validate_theta(&second_theta, second_info.theta_dim)?;
     let threads = args.threads.unwrap_or(0);
     let config = CompareConfig {
         platform: args.platform,
-        engine_binary: engine,
+        engines,
         first_theta,
         second_theta,
         games: args.games,
@@ -407,7 +456,7 @@ fn run_compare(
         cancel: Arc::new(AtomicBool::new(false)),
     };
     execute_operation(
-        "haipa-tune compare",
+        "haipa-craft compare",
         plain,
         shutdown,
         move |reporter, cancel| {
@@ -445,15 +494,16 @@ fn run_connect(
     let scan = args.scan;
     let reserve = args.reserve.unwrap_or(0);
     let retries = args.retries;
-    let engine_path = engine.clone();
+    let engine_second = args.engine_second.unwrap_or_else(|| engine.clone());
+    let engines = EngineBinaries::pair(engine, engine_second);
     execute_operation(
-        "haipa-tune connect",
+        "haipa-craft connect",
         plain,
         shutdown,
         move |reporter, cancel| {
             let address = if scan {
                 reporter.log("scanning the local network for compatible hosts...");
-                let hosts = connect::scan(&engine_path, Arc::clone(&cancel))?;
+                let hosts = connect::scan_engines(&engines, Arc::clone(&cancel))?;
                 match hosts.len() {
                     0 => return Err(anyhow!("no compatible hosts found on the local network")),
                     1 => {
@@ -477,7 +527,7 @@ fn run_connect(
                 workers,
                 reserve,
                 max_retries: retries,
-                engine_binary: engine_path,
+                engines: engines.clone(),
                 reporter,
                 cancel,
             })

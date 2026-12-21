@@ -16,7 +16,9 @@ use crate::cmaes::{DefaultPopulationSize, Optimizer, Solution};
 use crate::connect::{Server, ServerConfig, MAX_RESERVE};
 use crate::engine::probe_engine;
 use crate::game::runner::{default_threads, run_batch};
-use crate::game::{BatchCallback, BatchUpdate, MatchError, MatchJob, MatchOptions, MatchResult};
+use crate::game::{
+    BatchCallback, BatchUpdate, EngineBinaries, MatchError, MatchJob, MatchOptions, MatchResult,
+};
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot, Table};
 use crate::theta::{validate_theta, write_theta};
@@ -165,7 +167,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         let started = Server::listen(ServerConfig {
             address: address.clone(),
             platform: config.platform,
-            engine_binary: config.engine_binary.clone(),
+            engines: EngineBinaries::single(config.engine_binary.clone()),
             local_workers: thread_count,
             reserve,
             reporter: config.reporter.clone(),
