@@ -29,10 +29,12 @@ cargo build --release
 mkdir -p engines && cp ../haipa/build/haipa_engine engines/haipa_engine   # drop engine binaries here
 ./target/release/haipa-craft                                             # TUI dashboard
 ./target/release/haipa-craft tune --engine ../haipa/build/haipa_engine --platform toj
-./target/release/haipa-craft compare defaults defaults 128 1 --budget 200
-./target/release/haipa-craft compare defaults defaults 128 1 --engine-first engines/a --engine-second engines/b --budget-first 200 --budget-second 100
-./target/release/haipa-craft connect 127.0.0.1:4321 --workers 8
+./target/release/haipa-craft compare defaults defaults 128 1 --engine ../haipa/build/haipa_engine --budget 200
+./target/release/haipa-craft compare defaults defaults 128 1 --engine-first engines/a --engine-second engines/b --budget-first 200 --budget-second 100   # engines/a and engines/b are engine binaries/variants you provide
+./target/release/haipa-craft connect 127.0.0.1:4321 --workers 8 --engine ../haipa/build/haipa_engine
 ```
+
+For your own shell you can instead run `export HAIPA_ENGINE=/path/to/haipa_engine` once and omit `--engine` from CLI commands.
 
 For CLI operations (`tune`, `compare`, `connect`), `--engine` resolves from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. Compare accepts `--engine-first`/`--engine-second` and `--budget-first`/`--budget-second` (plus positional `BUDGET_FIRST`/`BUDGET_SECOND`) for per-player engines and budgets; connect helpers accept `--engine-second` for two-engine compare hosts. The TUI dashboard instead reads executable binaries from a dedicated engines directory (Shared field `Engines directory`, default `engines` relative to the current directory) and lists them in the `Engine` selector, sorted by filename; use Left/Right, Enter or Space to cycle. Compare has `Engine 1`/`Engine 2` and `Budget 1`/`Budget 2` fields, and Connect has `Engine 2`; empty engine fields follow the Shared `Engine` selector and empty budget fields follow the Shared `Budget`. Options shared by operations live on the Shared tab, so Tune, Connect and Compare only show their unique settings; each tab shows a description of what it does and literal effective defaults. Turning any file executable adds it to the list; removing it removes it. The directory and selected name are saved in the TUI config. An explicit `--engine` passed when opening the TUI overrides the Shared selector for that session (shown as `(flag)` in the header). Binaries placed in `engines/` are gitignored.
 
