@@ -9,7 +9,8 @@ use crate::protocol::HandshakeResult;
 
 use super::simulation::{execute_job, SnapshotObserver};
 use super::{
-    BatchCallback, BatchUpdate, EngineBinaries, MatchError, MatchJob, MatchResult, Observer,
+    BatchCallback, BatchUpdate, EngineBinaries, EngineSlot, MatchError, MatchJob, MatchResult,
+    Observer,
 };
 
 pub fn default_threads() -> usize {
@@ -19,8 +20,9 @@ pub fn default_threads() -> usize {
 }
 
 pub struct MatchWorker {
-    first: EngineClient,
-    second: Option<EngineClient>,
+    engines: EngineBinaries,
+    primary: Vec<EngineClient>,
+    secondary: Vec<EngineClient>,
 }
 
 impl MatchWorker {
@@ -29,20 +31,42 @@ impl MatchWorker {
     }
 
     pub fn spawn_engines(engines: &EngineBinaries) -> anyhow::Result<Self> {
-        let first = EngineClient::spawn(&engines.first)?;
-        let second = match &engines.second {
-            Some(binary) => Some(EngineClient::spawn(binary)?),
-            None => None,
+        let mut worker = Self {
+            engines: engines.clone(),
+            primary: Vec::new(),
+            secondary: Vec::new(),
         };
-        Ok(Self { first, second })
+        worker.ensure_primary(1)?;
+        if let Some(binary) = &engines.second {
+            worker.secondary.push(EngineClient::spawn(binary)?);
+        }
+        Ok(worker)
     }
 
     pub fn handshake(&self) -> &HandshakeResult {
-        self.first.handshake()
+        self.primary
+            .first()
+            .expect("match worker always has a primary engine connection")
+            .handshake()
     }
 
-    pub fn engine_mut(&mut self) -> &mut EngineClient {
-        &mut self.first
+    fn ensure_primary(&mut self, count: usize) -> anyhow::Result<()> {
+        while self.primary.len() < count {
+            self.primary.push(EngineClient::spawn(&self.engines.first)?);
+        }
+        Ok(())
+    }
+
+    fn ensure_secondary(&mut self, count: usize) -> anyhow::Result<()> {
+        let binary = self
+            .engines
+            .second
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("secondary engine binary is not configured"))?;
+        while self.secondary.len() < count {
+            self.secondary.push(EngineClient::spawn(binary)?);
+        }
+        Ok(())
     }
 
     pub fn run(
@@ -51,7 +75,38 @@ impl MatchWorker {
         cancel: &AtomicBool,
         observer: Option<SnapshotObserver<'_>>,
     ) -> Result<MatchResult, MatchError> {
-        execute_job(&mut self.first, self.second.as_mut(), job, cancel, observer)
+        let primary_count = usize::from(job.engine_first.is_primary())
+            + usize::from(job.engine_second.is_primary());
+        let secondary_count = 2 - primary_count;
+        if secondary_count > 0 && self.engines.second.is_none() {
+            return Err(MatchError::Invalid(format!(
+                "match job requires the secondary engine binary for seat slots {:?}/{:?}",
+                job.engine_first, job.engine_second
+            )));
+        }
+        self.ensure_primary(primary_count)
+            .map_err(MatchError::Engine)?;
+        if secondary_count > 0 {
+            self.ensure_secondary(secondary_count)
+                .map_err(MatchError::Engine)?;
+        }
+        let (first, second) = match (job.engine_first, job.engine_second) {
+            (EngineSlot::Primary, EngineSlot::Primary) => {
+                let (first, rest) = self.primary.split_at_mut(1);
+                (&mut first[0], &mut rest[0])
+            }
+            (EngineSlot::Secondary, EngineSlot::Secondary) => {
+                let (first, rest) = self.secondary.split_at_mut(1);
+                (&mut first[0], &mut rest[0])
+            }
+            (EngineSlot::Primary, EngineSlot::Secondary) => {
+                (&mut self.primary[0], &mut self.secondary[0])
+            }
+            (EngineSlot::Secondary, EngineSlot::Primary) => {
+                (&mut self.secondary[0], &mut self.primary[0])
+            }
+        };
+        execute_job(first, second, job, cancel, observer)
     }
 
     pub fn run_observation(

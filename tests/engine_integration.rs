@@ -6,6 +6,8 @@ use haipa_craft::engine::{probe_engine, EngineClient};
 use haipa_craft::game::runner::run_batch;
 use haipa_craft::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
 use haipa_craft::platform::Platform;
+use haipa_craft::protocol::{ConfigureParams, MoveParams, SeatOptions};
+use haipa_craft::rules::Piece;
 
 fn engine_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("HAIPA_ENGINE") {
@@ -46,6 +48,42 @@ fn handshake_reports_all_platforms() {
     assert_eq!(io.lookahead_cap, Some(5));
     assert_eq!(toj.search_defaults.sigma, 3.0);
     assert_eq!(io.search_defaults.peak, 0.95);
+}
+
+#[test]
+fn move_requires_configure_on_connection() {
+    let Some(binary) = engine_binary() else {
+        return;
+    };
+    let handshake = probe_engine(&binary).expect("engine probe");
+    let info = handshake.platform(Platform::Toj).unwrap();
+    let mut client = EngineClient::spawn(&binary).expect("engine handshake");
+    let move_params = MoveParams {
+        board: vec![0; 24],
+        current: Piece::T,
+        queue: vec![Piece::I, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L],
+        hold: None,
+        state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
+    };
+    let error = client
+        .move_piece(&move_params)
+        .expect_err("move before configure must fail");
+    assert!(error.to_string().contains("not_configured"), "{error}");
+    client
+        .configure(&ConfigureParams {
+            platform: Platform::Toj,
+            theta: info.default_theta.clone(),
+            options: SeatOptions {
+                budget: 10,
+                maxdepth: 2,
+                sigma: 3.0,
+                peak: 0.75,
+                halt_percent: 95,
+                tt_bits: 14,
+            },
+        })
+        .expect("configure seat");
+    assert!(client.move_piece(&move_params).unwrap().is_some());
 }
 
 #[test]

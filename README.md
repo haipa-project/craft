@@ -7,7 +7,7 @@ The project replaces haipa's former Go tuner, compare, connect and dashboard too
 ## Features
 
 - **Rust-owned rules and match simulation** for `toj`, `botris` and `io`: boards, 7-bag piece streams, C++-compatible `mt19937_64`/garbage RNGs, attack tables, combo/b2b, perfect clears, garbage queues and top-out, validated move-for-move against the pre-port C++ `MatchSim`.
-- **Stdio engine protocol** with handshake and versioning: `haipa-craft` spawns `haipa_engine` per worker, opens one session per match seat, and requests moves as JSON lines (`handshake`, `session_open`, `move`, `session_close`). See [PROTOCOL.md](PROTOCOL.md).
+- **Stdio engine protocol** with handshake and versioning: `haipa-craft` spawns one `haipa_engine` process per match seat, configures it, and requests moves as JSON lines (`handshake`, `configure`, `move`). See [PROTOCOL.md](PROTOCOL.md).
 - **CMA-ES tuner** with an anchor pool, per-match atomic checkpoints and resume, seeded balanced seats, candidate/anchor tables, null ceiling, rank reliability metrics and anchor output.
 - **Theta comparison** with duel + seat self-match on shared seed pairs, seat-adjusted z, pooled multi-seed output and an adoption bar; each player can use its own engine binary and search budget.
 - **Distributed connect host/helper** over JSON-lines TCP: local reserve pool, helper workers, requeue on disconnect, slow-match shadowing, engine fingerprint handshake and local-network scan.

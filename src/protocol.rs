@@ -10,9 +10,8 @@ pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 24;
 
 pub const METHOD_HANDSHAKE: &str = "handshake";
-pub const METHOD_SESSION_OPEN: &str = "session_open";
+pub const METHOD_CONFIGURE: &str = "configure";
 pub const METHOD_MOVE: &str = "move";
-pub const METHOD_SESSION_CLOSE: &str = "session_close";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ClientInfo {
@@ -122,17 +121,14 @@ impl SeatOptions {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SessionOpenParams {
-    pub session: u64,
+pub struct ConfigureParams {
     pub platform: Platform,
     pub theta: Vec<f64>,
     pub options: SeatOptions,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SessionOpenResult {
-    pub session: u64,
-}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfigureResult {}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TojMoveState {
@@ -165,7 +161,6 @@ pub struct IoMoveState {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MoveParams {
-    pub session: u64,
     pub board: Vec<u16>,
     pub current: Piece,
     pub queue: Vec<Piece>,
@@ -185,11 +180,6 @@ pub struct Move {
 pub struct MoveResult {
     #[serde(rename = "move")]
     pub movement: Option<Move>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SessionCloseParams {
-    pub session: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,6 +212,29 @@ mod tests {
             serde_json::to_value(MoveResult { movement: None }).unwrap()["move"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn configure_params_serialize_seat_fields() {
+        let params = ConfigureParams {
+            platform: Platform::Toj,
+            theta: vec![1.0, 2.0],
+            options: SeatOptions {
+                budget: 100,
+                maxdepth: 6,
+                sigma: 3.0,
+                peak: 0.75,
+                halt_percent: 95,
+                tt_bits: 14,
+            },
+        };
+        let value = serde_json::to_value(&params).unwrap();
+        assert_eq!(value["platform"], "toj");
+        assert_eq!(value["theta"], serde_json::json!([1.0, 2.0]));
+        assert_eq!(value["options"]["budget"], 100);
+        assert!(value.get("session").is_none());
+        let decoded: ConfigureParams = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, params);
     }
 
     #[test]

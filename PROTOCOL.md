@@ -11,7 +11,7 @@ The protocol name and version are exchanged in the handshake. A peer accepts onl
 
 ## Engine protocol (`haipa-engine` v1)
 
-`haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr. One connection carries one process; one process serves one request at a time, in order. `haipa-craft` runs one process per match worker, so parallelism is process-level.
+`haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr. One connection carries one process and one engine seat at a time; one process serves one request at a time, in order. A match uses two connections, one per seat; when both seats use the same engine binary, `haipa-craft` spawns a second engine process rather than opening a second seat on the same connection. Parallelism is process-level.
 
 Envelope:
 
@@ -21,7 +21,7 @@ Envelope:
 {"id": 1, "error": {"code": "invalid_request", "message": "..."}}
 ```
 
-`id` is a positive integer unique within the process and increases by one per request. Responses carry the request's `id`. Exactly one of `result` and `error` is present. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `invalid_session`, `session_exists`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
+`id` is a positive integer unique within the process and increases by one per request. Responses carry the request's `id`. Exactly one of `result` and `error` is present. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `not_configured`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
 
 ### `handshake`
 
@@ -65,15 +65,14 @@ Result:
 
 The handshake must be the first request. A successful handshake can happen only once per process. Every other method before a successful handshake returns `handshake_required`.
 
-### `session_open`
+### `configure`
 
-A session is one engine seat configured for one match: production theta, search overrides, and platform-specific search state (such as the io bag tracker and each seat's transposition cache). Sessions persist across moves to reproduce the engine state of a match seat.
+A connection serves one engine seat configured for one match: production theta, search overrides, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. To run two seats, open two connections.
 
 Request params:
 
 ```json
 {
-  "session": 7,
   "platform": "toj",
   "theta": [247 finite doubles],
   "options": {
@@ -87,10 +86,10 @@ Request params:
 }
 ```
 
-`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. `session` is a client-chosen nonzero identifier unique among open sessions of this process. Result:
+`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. Result:
 
 ```json
-{"session": 7}
+{}
 ```
 
 The service prepares an engine seat, applies theta, sets the search overrides, and applies the platform's production search configuration: `allow_180 = false` on `toj` and `botris`, and bag tracking enabled on `io`.
@@ -101,7 +100,6 @@ Request params:
 
 ```json
 {
-  "session": 7,
   "board": [24 row masks, row 0 bottom],
   "current": "T",
   "queue": ["I", "O", "S", "Z", "J"],
@@ -148,9 +146,7 @@ Result:
 
 The client applies `cells` directly to its own board, clears full lines, adds garbage, and updates the match state. The client consumes its piece stream as follows: if `hold` is false it advances one piece; if `hold` is true and hold was empty it holds the old current piece and advances two queue pieces (the new current is the first queue piece); if `hold` is true and hold was occupied it puts the old current piece into hold and advances one queue piece (the piece placed is the old hold piece). The client validates that `piece` matches this expectation.
 
-### `session_close`
-
-Request params: `{"session": 7}`. Result: `{"session": 7}`. Closing an unknown session returns `invalid_session`. The client closes both sessions of a match at the end; closing the process destructively is also safe.
+`move` requires a preceding `configure` on the same connection; otherwise it returns `not_configured`. A seat lives on its connection, and dropping the process releases it.
 
 ### Engine process behaviour
 

@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use crate::platform::Platform;
 use crate::protocol::{
-    ClientInfo, HandshakeParams, HandshakeResult, Move, MoveParams, MoveResult, PlatformInfo,
-    ResponseError, SessionCloseParams, SessionOpenParams, SessionOpenResult, METHOD_HANDSHAKE,
-    METHOD_MOVE, METHOD_SESSION_CLOSE, METHOD_SESSION_OPEN, PROTOCOL_NAME, PROTOCOL_VERSION,
+    ClientInfo, ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move,
+    MoveParams, MoveResult, PlatformInfo, ResponseError, METHOD_CONFIGURE, METHOD_HANDSHAKE,
+    METHOD_MOVE, PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use crate::theta::validate_theta;
 
@@ -123,21 +123,11 @@ impl EngineClient {
         Ok(self.platform_info(platform)?.default_theta.clone())
     }
 
-    pub fn open_session(&mut self, params: &SessionOpenParams) -> Result<()> {
+    pub fn configure(&mut self, params: &ConfigureParams) -> Result<()> {
         let info = self.platform_info(params.platform)?;
         validate_theta(&params.theta, info.theta_dim)?;
         params.options.validate().map_err(anyhow::Error::msg)?;
-        if params.session == 0 {
-            bail!("session id must be nonzero");
-        }
-        let result: SessionOpenResult = self.call(METHOD_SESSION_OPEN, params)?;
-        if result.session != params.session {
-            bail!(
-                "engine opened session {}, requested {}",
-                result.session,
-                params.session
-            );
-        }
+        let _: ConfigureResult = self.call(METHOD_CONFIGURE, params)?;
         Ok(())
     }
 
@@ -151,19 +141,6 @@ impl EngineClient {
         }
         let result: MoveResult = self.call(METHOD_MOVE, params)?;
         Ok(result.movement)
-    }
-
-    pub fn close_session(&mut self, session: u64) -> Result<()> {
-        let result: SessionOpenResult =
-            self.call(METHOD_SESSION_CLOSE, &SessionCloseParams { session })?;
-        if result.session != session {
-            bail!(
-                "engine closed session {}, requested {}",
-                result.session,
-                session
-            );
-        }
-        Ok(())
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, params: &impl Serialize) -> Result<T> {

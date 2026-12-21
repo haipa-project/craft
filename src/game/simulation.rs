@@ -1,19 +1,17 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
 
 use crate::engine::EngineClient;
 use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::platform::Platform;
-use crate::protocol::{MoveParams, SeatOptions, SessionOpenParams};
+use crate::protocol::{ConfigureParams, MoveParams, SeatOptions};
 use crate::rules::{
     mixed_seed, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
 };
 use crate::theta::validate_theta;
 
-use super::{EngineSlot, MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
-
-static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+use super::{MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
 
 pub type SnapshotObserver<'a> = &'a (dyn Fn(MatchSnapshot) + Send + Sync);
 
@@ -72,7 +70,6 @@ impl PieceStream {
 }
 
 struct PlayerRuntime<R: PlatformRules> {
-    session: u64,
     lookahead: usize,
     board: Board,
     stream: PieceStream,
@@ -82,11 +79,10 @@ struct PlayerRuntime<R: PlatformRules> {
 }
 
 impl<R: PlatformRules> PlayerRuntime<R> {
-    fn new(session: u64, options: &SeatOptions, seed: u64) -> Self {
+    fn new(options: &SeatOptions, seed: u64) -> Self {
         let maxdepth = options.maxdepth as usize;
         let lookahead = R::LOOKAHEAD_CAP.map_or(maxdepth, |cap| maxdepth.min(cap));
         Self {
-            session,
             lookahead,
             board: Board::new(),
             stream: PieceStream::new(seed),
@@ -108,7 +104,6 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         let current = self.stream.next[0];
         let queue = self.stream.next[1..=self.lookahead].to_vec();
         let params = MoveParams {
-            session: self.session,
             board: self.board.rows().to_vec(),
             current,
             queue,
@@ -194,81 +189,25 @@ impl<R: PlatformRules> PlayerRuntime<R> {
     }
 }
 
-enum SeatEngines<'a> {
-    Shared(&'a mut EngineClient),
-    Split {
-        first: &'a mut EngineClient,
-        second: &'a mut EngineClient,
-    },
-}
-
-impl SeatEngines<'_> {
-    fn first(&mut self) -> &mut EngineClient {
-        match self {
-            Self::Shared(engine) => engine,
-            Self::Split { first, .. } => first,
-        }
-    }
-
-    fn second(&mut self) -> &mut EngineClient {
-        match self {
-            Self::Shared(engine) => engine,
-            Self::Split { second, .. } => second,
-        }
-    }
-}
-
-fn seat_engines<'a>(
-    first_engine: &'a mut EngineClient,
-    second_engine: Option<&'a mut EngineClient>,
-    job: &MatchJob,
-) -> Result<SeatEngines<'a>, MatchError> {
-    let missing = || {
-        MatchError::Invalid(format!(
-            "match job requires the secondary engine binary for seat slots {:?}/{:?}",
-            job.engine_first, job.engine_second
-        ))
-    };
-    match (job.engine_first, job.engine_second) {
-        (EngineSlot::Primary, EngineSlot::Primary) => Ok(SeatEngines::Shared(first_engine)),
-        (EngineSlot::Secondary, EngineSlot::Secondary) => match second_engine {
-            Some(second) => Ok(SeatEngines::Shared(second)),
-            None => Err(missing()),
-        },
-        (EngineSlot::Primary, EngineSlot::Secondary) => match second_engine {
-            Some(second) => Ok(SeatEngines::Split {
-                first: first_engine,
-                second,
-            }),
-            None => Err(missing()),
-        },
-        (EngineSlot::Secondary, EngineSlot::Primary) => match second_engine {
-            Some(second) => Ok(SeatEngines::Split {
-                first: second,
-                second: first_engine,
-            }),
-            None => Err(missing()),
-        },
-    }
-}
-
 pub fn execute_job(
     first_engine: &mut EngineClient,
-    second_engine: Option<&mut EngineClient>,
+    second_engine: &mut EngineClient,
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
 ) -> Result<MatchResult, MatchError> {
-    let engines = seat_engines(first_engine, second_engine, job)?;
     match job.platform {
-        Platform::Toj => play_match::<TojRules>(engines, job, cancel, observer),
-        Platform::Botris => play_match::<BotrisRules>(engines, job, cancel, observer),
-        Platform::Io => play_match::<IoRules>(engines, job, cancel, observer),
+        Platform::Toj => play_match::<TojRules>(first_engine, second_engine, job, cancel, observer),
+        Platform::Botris => {
+            play_match::<BotrisRules>(first_engine, second_engine, job, cancel, observer)
+        }
+        Platform::Io => play_match::<IoRules>(first_engine, second_engine, job, cancel, observer),
     }
 }
 
 fn play_match<R: PlatformRules>(
-    mut engines: SeatEngines<'_>,
+    first_engine: &mut EngineClient,
+    second_engine: &mut EngineClient,
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
@@ -281,13 +220,11 @@ fn play_match<R: PlatformRules>(
         )));
     }
     job.options.validate().map_err(MatchError::Invalid)?;
-    let first_info = engines
-        .first()
+    let first_info = first_engine
         .platform_info(job.platform)
         .map_err(MatchError::Engine)?
         .clone();
-    let second_info = engines
-        .second()
+    let second_info = second_engine
         .platform_info(job.platform)
         .map_err(MatchError::Engine)?
         .clone();
@@ -303,64 +240,45 @@ fn play_match<R: PlatformRules>(
         .options
         .seat_options(&second_info, Seat::Second)
         .map_err(MatchError::Invalid)?;
-    let first_session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-    let second_session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-    engines
-        .first()
-        .open_session(&SessionOpenParams {
-            session: first_session,
+    first_engine
+        .configure(&ConfigureParams {
             platform: job.platform,
             theta: job.theta_first.clone(),
             options: first_options.clone(),
         })
-        .with_context(|| format!("opening first {} session", job.platform))
+        .with_context(|| format!("configuring first {} seat", job.platform))
         .map_err(MatchError::Engine)?;
-    if let Err(error) = engines.second().open_session(&SessionOpenParams {
-        session: second_session,
-        platform: job.platform,
-        theta: job.theta_second.clone(),
-        options: second_options.clone(),
-    }) {
-        let _ = engines.first().close_session(first_session);
-        return Err(MatchError::Engine(
-            error.context(format!("opening second {} session", job.platform)),
-        ));
-    }
-    let played = play_turns::<R>(
-        &mut engines,
+    second_engine
+        .configure(&ConfigureParams {
+            platform: job.platform,
+            theta: job.theta_second.clone(),
+            options: second_options.clone(),
+        })
+        .with_context(|| format!("configuring second {} seat", job.platform))
+        .map_err(MatchError::Engine)?;
+    play_turns::<R>(
+        first_engine,
+        second_engine,
         job,
-        first_session,
-        second_session,
         &first_options,
         &second_options,
         cancel,
         observer,
-    );
-    let first_close = engines.first().close_session(first_session);
-    let second_close = engines.second().close_session(second_session);
-    match played {
-        Ok(result) => {
-            first_close.map_err(MatchError::Engine)?;
-            second_close.map_err(MatchError::Engine)?;
-            Ok(result)
-        }
-        Err(error) => Err(error),
-    }
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn play_turns<R: PlatformRules>(
-    engines: &mut SeatEngines<'_>,
+    first_engine: &mut EngineClient,
+    second_engine: &mut EngineClient,
     job: &MatchJob,
-    first_session: u64,
-    second_session: u64,
     first_options: &SeatOptions,
     second_options: &SeatOptions,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
 ) -> Result<MatchResult, MatchError> {
-    let mut first = PlayerRuntime::<R>::new(first_session, first_options, job.seed_first);
-    let mut second = PlayerRuntime::<R>::new(second_session, second_options, job.seed_second);
+    let mut first = PlayerRuntime::<R>::new(first_options, job.seed_first);
+    let mut second = PlayerRuntime::<R>::new(second_options, job.seed_second);
     let options: &MatchOptions = &job.options;
     let key = match_key(job.platform, &job.label, job.seed_first, job.seed_second);
     for turn in 0..options.moves {
@@ -369,7 +287,7 @@ fn play_turns<R: PlatformRules>(
         }
         first.stream.fill::<R>(first.lookahead);
         second.stream.fill::<R>(second.lookahead);
-        let first_attack = first.take_move(engines.first(), cancel)?;
+        let first_attack = first.take_move(first_engine, cancel)?;
         if R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
         }
@@ -377,7 +295,7 @@ fn play_turns<R: PlatformRules>(
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
-        let second_attack = second.take_move(engines.second(), cancel)?;
+        let second_attack = second.take_move(second_engine, cancel)?;
         first.receive(second_attack);
         if !R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
@@ -449,7 +367,7 @@ mod tests {
             halt_percent: 95,
             tt_bits: 14,
         };
-        let mut player = PlayerRuntime::<IoRules>::new(1, &options, 7);
+        let mut player = PlayerRuntime::<IoRules>::new(&options, 7);
         player.stream.fill::<IoRules>(5);
         player.stream.consume(true);
         let snapshot = player.snapshot();
