@@ -45,9 +45,9 @@ fn handshake_reports_all_platforms() {
     assert_eq!(io.theta_dim, 193);
     assert_eq!(toj.topout_height, Some(20));
     assert_eq!(botris.topout_height, None);
+    assert_eq!(toj.lookahead_cap, None);
+    assert_eq!(botris.lookahead_cap, None);
     assert_eq!(io.lookahead_cap, Some(5));
-    assert_eq!(toj.search_defaults.sigma, 3.0);
-    assert_eq!(io.search_defaults.peak, 0.95);
 }
 
 #[test]
@@ -73,14 +73,7 @@ fn move_requires_configure_on_connection() {
         .configure(&ConfigureParams {
             platform: Platform::Toj,
             theta: info.default_theta.clone(),
-            options: SeatOptions {
-                budget: 10,
-                maxdepth: 2,
-                sigma: 3.0,
-                peak: 0.75,
-                halt_percent: 95,
-                tt_bits: 14,
-            },
+            options: SeatOptions { budget: 10 },
         })
         .expect("configure seat");
     assert!(client.move_piece(&move_params).unwrap().is_some());
@@ -95,23 +88,22 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
     let options = MatchOptions {
         moves: 8,
         budget: 20,
-        maxdepth: 4,
         ..MatchOptions::default()
     };
     let expected = [
         (
             Platform::Toj,
             PlayerResult {
-                attack: 2,
-                raw_attack: 2,
-                clear: 1,
+                attack: 4,
+                raw_attack: 4,
+                clear: 2,
                 moves: 8,
                 dead: false,
             },
             PlayerResult {
-                attack: 4,
-                raw_attack: 4,
-                clear: 2,
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
                 moves: 8,
                 dead: false,
             },
@@ -121,14 +113,14 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
             PlayerResult {
                 attack: 2,
                 raw_attack: 2,
-                clear: 1,
+                clear: 2,
                 moves: 8,
                 dead: false,
             },
             PlayerResult {
-                attack: 0,
-                raw_attack: 0,
-                clear: 0,
+                attack: 5,
+                raw_attack: 5,
+                clear: 2,
                 moves: 8,
                 dead: false,
             },
@@ -143,9 +135,9 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 dead: false,
             },
             PlayerResult {
-                attack: 0,
-                raw_attack: 0,
-                clear: 0,
+                attack: 4,
+                raw_attack: 4,
+                clear: 2,
                 moves: 8,
                 dead: false,
             },
@@ -201,7 +193,6 @@ fn zero_theta_top_edge_placements_match_cpp() {
             Platform::Toj,
             50,
             30,
-            4,
             1,
             1,
             PlayerResult {
@@ -223,7 +214,6 @@ fn zero_theta_top_edge_placements_match_cpp() {
             Platform::Botris,
             300,
             100,
-            6,
             2,
             2,
             PlayerResult {
@@ -245,7 +235,6 @@ fn zero_theta_top_edge_placements_match_cpp() {
             Platform::Io,
             150,
             50,
-            6,
             2,
             2,
             PlayerResult {
@@ -264,7 +253,7 @@ fn zero_theta_top_edge_placements_match_cpp() {
             },
         ),
     ];
-    for (platform, moves, budget, maxdepth, seed_first, seed_second, first, second) in cases {
+    for (platform, moves, budget, seed_first, seed_second, first, second) in cases {
         let dim = handshake.platform(platform).unwrap().theta_dim;
         let theta = vec![0.0; dim];
         let job = MatchJob {
@@ -276,7 +265,6 @@ fn zero_theta_top_edge_placements_match_cpp() {
             options: MatchOptions {
                 moves,
                 budget,
-                maxdepth,
                 ..MatchOptions::default()
             },
             label: String::new(),

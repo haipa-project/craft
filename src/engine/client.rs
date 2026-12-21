@@ -99,9 +99,6 @@ impl EngineClient {
             if !info.default_theta.iter().all(|value| value.is_finite()) {
                 bail!("engine platform {platform} default theta contains non-finite values");
             }
-            info.search_defaults.validate().map_err(|reason| {
-                anyhow::anyhow!("engine platform {platform} search defaults are invalid: {reason}")
-            })?;
         }
         client.handshake = result;
         Ok(client)

@@ -5,7 +5,7 @@ use anyhow::Context;
 use crate::engine::EngineClient;
 use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::platform::Platform;
-use crate::protocol::{ConfigureParams, MoveParams, SeatOptions};
+use crate::protocol::{ConfigureParams, MoveParams};
 use crate::rules::{
     mixed_seed, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
 };
@@ -14,6 +14,8 @@ use crate::theta::validate_theta;
 use super::{MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
 
 pub type SnapshotObserver<'a> = &'a (dyn Fn(MatchSnapshot) + Send + Sync);
+
+const MATCH_LOOKAHEAD: usize = 6;
 
 fn match_key(platform: Platform, label: &str, seed_first: u64, seed_second: u64) -> u64 {
     let mut key = 0xcbf2_9ce4_8422_2325u64;
@@ -79,9 +81,8 @@ struct PlayerRuntime<R: PlatformRules> {
 }
 
 impl<R: PlatformRules> PlayerRuntime<R> {
-    fn new(options: &SeatOptions, seed: u64) -> Self {
-        let maxdepth = options.maxdepth as usize;
-        let lookahead = R::LOOKAHEAD_CAP.map_or(maxdepth, |cap| maxdepth.min(cap));
+    fn new(seed: u64) -> Self {
+        let lookahead = R::LOOKAHEAD_CAP.map_or(MATCH_LOOKAHEAD, |cap| MATCH_LOOKAHEAD.min(cap));
         Self {
             lookahead,
             board: Board::new(),
@@ -234,11 +235,11 @@ fn play_match<R: PlatformRules>(
         .map_err(|error| MatchError::Invalid(error.to_string()))?;
     let first_options = job
         .options
-        .seat_options(&first_info, Seat::First)
+        .seat_options(Seat::First)
         .map_err(MatchError::Invalid)?;
     let second_options = job
         .options
-        .seat_options(&second_info, Seat::Second)
+        .seat_options(Seat::Second)
         .map_err(MatchError::Invalid)?;
     first_engine
         .configure(&ConfigureParams {
@@ -256,29 +257,18 @@ fn play_match<R: PlatformRules>(
         })
         .with_context(|| format!("configuring second {} seat", job.platform))
         .map_err(MatchError::Engine)?;
-    play_turns::<R>(
-        first_engine,
-        second_engine,
-        job,
-        &first_options,
-        &second_options,
-        cancel,
-        observer,
-    )
+    play_turns::<R>(first_engine, second_engine, job, cancel, observer)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn play_turns<R: PlatformRules>(
     first_engine: &mut EngineClient,
     second_engine: &mut EngineClient,
     job: &MatchJob,
-    first_options: &SeatOptions,
-    second_options: &SeatOptions,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
 ) -> Result<MatchResult, MatchError> {
-    let mut first = PlayerRuntime::<R>::new(first_options, job.seed_first);
-    let mut second = PlayerRuntime::<R>::new(second_options, job.seed_second);
+    let mut first = PlayerRuntime::<R>::new(job.seed_first);
+    let mut second = PlayerRuntime::<R>::new(job.seed_second);
     let options: &MatchOptions = &job.options;
     let key = match_key(job.platform, &job.label, job.seed_first, job.seed_second);
     for turn in 0..options.moves {
@@ -359,15 +349,7 @@ mod tests {
 
     #[test]
     fn snapshot_keeps_hold_and_preview() {
-        let options = SeatOptions {
-            budget: 100,
-            maxdepth: 6,
-            sigma: 3.0,
-            peak: 0.75,
-            halt_percent: 95,
-            tt_bits: 14,
-        };
-        let mut player = PlayerRuntime::<IoRules>::new(&options, 7);
+        let mut player = PlayerRuntime::<IoRules>::new(7);
         player.stream.fill::<IoRules>(5);
         player.stream.consume(true);
         let snapshot = player.snapshot();

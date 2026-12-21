@@ -47,27 +47,19 @@ Response data:
       "board_height": 24,
       "visible_height": 20,
       "topout_height": 20,
-      "lookahead_cap": null,
-      "search_defaults": {
-        "budget": 100,
-        "maxdepth": 6,
-        "sigma": 3.0,
-        "peak": 0.75,
-        "halt_percent": 95,
-        "tt_bits": 14
-      }
+      "lookahead_cap": null
     }
   ]
 }
 ```
 
-`platforms` always contains `toj`, `botris`, and `io` in that order. `default_theta` is the platform's production theta and determines `theta_dim`. `visible_height` is the number of rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits the search preview to the game's fair preview count; it is `5` for `io` and `null` for `toj` and `botris`, where the preview is `min(maxdepth, queue length)`.
+`platforms` always contains `toj`, `botris`, and `io` in that order. `default_theta` is the platform's production theta and determines `theta_dim`. `visible_height` is the number of rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits how much of the supplied queue the engine looks ahead through; it is `5` for `io` and `null` for `toj` and `botris`, where the engine uses the full queue length.
 
 The handshake must be the first request. A successful handshake can happen only once per process. Every other command before a successful handshake returns `handshake_required`.
 
 ### `configure`
 
-A connection serves one engine seat configured for one match: production theta, search overrides, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. To run two seats, open two connections.
+A connection serves one engine seat configured for one match: production theta, search budget, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. To run two seats, open two connections.
 
 Request data:
 
@@ -76,17 +68,12 @@ Request data:
   "platform": "toj",
   "theta": [247 finite doubles],
   "options": {
-    "budget": 100,
-    "maxdepth": 6,
-    "sigma": 3.0,
-    "peak": 0.75,
-    "halt_percent": 95,
-    "tt_bits": 14
+    "budget": 100
   }
 }
 ```
 
-`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options` must be fully resolved by the client; the ranges are `budget` 1..=100000, `maxdepth` 1..=12, `sigma` finite in (0, 64], `peak` finite in (0, 2], `halt_percent` 51..=100, and `tt_bits` 8..=20. Response data:
+`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options.budget` must be in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults. Response data:
 
 ```json
 {}
@@ -108,7 +95,7 @@ Request data:
 }
 ```
 
-Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. Piece names are one of `T Z S J L O I`. `queue` lists upcoming pieces after `current`. It must contain at least `lookahead` pieces, where `lookahead = min(options.maxdepth, lookahead_cap)` if the platform has a cap and `options.maxdepth` otherwise; the engine uses exactly the first `lookahead` entries. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
+Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. Piece names are one of `T Z S J L O I`. `queue` lists upcoming pieces after `current` and must contain at least one piece. The engine looks ahead through the supplied queue, using `min(queue.len(), lookahead_cap)` entries when the platform has a cap and the full queue length otherwise. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
 
 `state` carries the match state owned by `haipa-craft` and needed by the engine's search evaluation. It has one of three shapes:
 
@@ -163,8 +150,8 @@ Commands:
 - `work` with data `{"count": N}` returns `{"stop": false, "wait": false, "jobs": []}`. If the host is closing, `stop` is true and `jobs` is empty. If fewer than `count` matches are queued, the host returns what is available with `wait` true when none were available and false otherwise. Each job is `{"id": u64, "platform": "toj", "theta_first": [..], "theta_second": [..], "seed_first": u64, "seed_second": u64, "options": MatchOptions}` plus an optional `"label"` string used only for display and optional `"engine_first"`/`"engine_second"` fields set to `"secondary"` when that seat uses the secondary engine binary; omitted fields mean `"primary"`. Dispatched jobs are owned by the connection until submitted or until it disconnects.
 - `submit` with data `{"outcome": {"id": u64, "local": false, "result": MatchResult | null, "error": string | null}}` returns `{"stop": bool}`. Exactly one of `result` and `error` is non-null. Outcomes for jobs the host no longer tracks are ignored. `local` is informational and always false from helpers.
 
-`MatchOptions` is the JSON form of the Rust match options: `moves`, `budget`, `maxdepth` (with defaults 3600, 100, 6) and optional per-seat overrides `budget_first`, `budget_second`, `maxdepth_first`, `maxdepth_second`, `sigma_first`, `sigma_second`, `peak_first`, `peak_second`, `halt_first`, `halt_second`, `tt_bits_first`, `tt_bits_second`; absent or null optional values mean the platform engine default. `MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`.
+`MatchOptions` is the JSON form of the Rust match options: `moves`, `budget` (with defaults 3600, 100) and optional per-seat overrides `budget_first`, `budget_second`; absent or null optional values mean the base option. `MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`.
 
-The helper probes first, learns the host platform, verifies the host protocol version, computes its own fingerprint for that platform, and refuses to join on a mismatch. The fingerprint is the 16-digit lowercase hex FNV-1a digest computed from mirror self-play matches of the platform production theta with budget 100, maxdepth 6, seed 1 and seed stream pairs `mixed_seed(1, 2*i)` / `mixed_seed(1, 2*i+1)`, stopping once both players' total placements plus deaths reaches 100, mixing per player in seat order `attack`, `clear`, `moves`, `dead`. The hash uses offset basis `1469598103934665603` and prime `1099511628211`, matching the historical haipa connect fingerprint definition. Since matches now run in `haipa-craft` against the stdio engine service, the fingerprint covers both the Rust rules/match simulation and the engine build. When a host or helper is configured with two distinct engine binaries, the fingerprint combines the two single-engine digests in order by mixing each 64-bit digest into a fresh FNV-1a state; with one engine binary the single-engine digest is used unchanged.
+The helper probes first, learns the host platform, verifies the host protocol version, computes its own fingerprint for that platform, and refuses to join on a mismatch. The fingerprint is the 16-digit lowercase hex FNV-1a digest computed from mirror self-play matches of the platform production theta with budget 100, seed 1 and seed stream pairs `mixed_seed(1, 2*i)` / `mixed_seed(1, 2*i+1)`, stopping once both players' total placements plus deaths reaches 100, mixing per player in seat order `attack`, `clear`, `moves`, `dead`. The hash uses offset basis `1469598103934665603` and prime `1099511628211`, matching the historical haipa connect fingerprint definition. Since matches now run in `haipa-craft` against the stdio engine service, the fingerprint covers both the Rust rules/match simulation and the engine build. When a host or helper is configured with two distinct engine binaries, the fingerprint combines the two single-engine digests in order by mixing each 64-bit digest into a fresh FNV-1a state; with one engine binary the single-engine digest is used unchanged.
 
 The host dispatches queued matches to connected helpers, runs local reserve workers, requeues in-flight matches when a helper disconnects, and shadows slow delegated matches locally when the local pool is idle. At-most-once accounting is enforced under the host's single state lock: a job completes once, whether a helper or a local/shadow worker wins first. That lock and condition-variable implementation detail is specified in `src/connect/`.

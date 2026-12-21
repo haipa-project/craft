@@ -1342,7 +1342,6 @@ mod tests {
             options: MatchOptions {
                 moves: 20,
                 budget: 20,
-                maxdepth: 6,
                 ..MatchOptions::default()
             },
             label: String::new(),

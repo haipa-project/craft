@@ -50,16 +50,6 @@ struct SearchFlags {
     budget: Option<u64>,
     #[arg(long, help = "Maximum turns per match")]
     moves: Option<u64>,
-    #[arg(long, help = "Base search depth")]
-    maxdepth: Option<u64>,
-    #[arg(long, help = "Beam spread override for both seats")]
-    sigma: Option<f64>,
-    #[arg(long, help = "Beam peak override for both seats")]
-    peak: Option<f64>,
-    #[arg(long, help = "Beam halt percent override for both seats")]
-    halt: Option<u64>,
-    #[arg(long, help = "Transposition table bits override for both seats")]
-    tt_bits: Option<u64>,
 }
 
 #[derive(Args, Debug)]
@@ -145,26 +135,6 @@ struct CompareArgs {
     budget: Option<u64>,
     #[arg(long, help = "Turns per match")]
     moves: Option<u64>,
-    #[arg(long)]
-    maxdepth_first: Option<u64>,
-    #[arg(long)]
-    maxdepth_second: Option<u64>,
-    #[arg(long)]
-    sigma_first: Option<f64>,
-    #[arg(long)]
-    sigma_second: Option<f64>,
-    #[arg(long)]
-    peak_first: Option<f64>,
-    #[arg(long)]
-    peak_second: Option<f64>,
-    #[arg(long)]
-    halt_first: Option<u64>,
-    #[arg(long)]
-    halt_second: Option<u64>,
-    #[arg(long)]
-    tt_bits_first: Option<u64>,
-    #[arg(long)]
-    tt_bits_second: Option<u64>,
     #[arg(long, help = "Worker threads; omitted uses cpu_count - 1")]
     threads: Option<usize>,
     #[arg(
@@ -257,25 +227,6 @@ fn resolve_search_flags(flags: &SearchFlags) -> Result<MatchOptions> {
     }
     if let Some(value) = flags.budget {
         options.budget = value;
-    }
-    if let Some(value) = flags.maxdepth {
-        options.maxdepth = value;
-    }
-    if let Some(value) = flags.sigma {
-        options.sigma_first = Some(value);
-        options.sigma_second = Some(value);
-    }
-    if let Some(value) = flags.peak {
-        options.peak_first = Some(value);
-        options.peak_second = Some(value);
-    }
-    if let Some(value) = flags.halt {
-        options.halt_first = Some(value);
-        options.halt_second = Some(value);
-    }
-    if let Some(value) = flags.tt_bits {
-        options.tt_bits_first = Some(value);
-        options.tt_bits_second = Some(value);
     }
     options.validate().map_err(|reason| anyhow!(reason))?;
     Ok(options)
@@ -396,16 +347,6 @@ fn run_compare(
     }
     options.budget_first = args.budget_first.or(args.budget_first_pos);
     options.budget_second = args.budget_second.or(args.budget_second_pos);
-    options.maxdepth_first = args.maxdepth_first;
-    options.maxdepth_second = args.maxdepth_second;
-    options.sigma_first = args.sigma_first;
-    options.sigma_second = args.sigma_second;
-    options.peak_first = args.peak_first;
-    options.peak_second = args.peak_second;
-    options.halt_first = args.halt_first;
-    options.halt_second = args.halt_second;
-    options.tt_bits_first = args.tt_bits_first;
-    options.tt_bits_second = args.tt_bits_second;
     options.validate().map_err(|reason| anyhow!(reason))?;
     let seeds = match args.seeds.as_deref() {
         Some(value) => {

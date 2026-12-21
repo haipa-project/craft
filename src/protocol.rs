@@ -33,30 +33,6 @@ pub struct HandshakeParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SearchDefaults {
-    pub budget: u64,
-    pub maxdepth: u64,
-    pub sigma: f64,
-    pub peak: f64,
-    pub halt_percent: u64,
-    pub tt_bits: u64,
-}
-
-impl SearchDefaults {
-    pub fn validate(&self) -> Result<(), String> {
-        SeatOptions {
-            budget: self.budget,
-            maxdepth: self.maxdepth,
-            sigma: self.sigma,
-            peak: self.peak,
-            halt_percent: self.halt_percent,
-            tt_bits: self.tt_bits,
-        }
-        .validate()
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PlatformInfo {
     pub name: Platform,
     pub theta_dim: usize,
@@ -66,7 +42,6 @@ pub struct PlatformInfo {
     pub visible_height: usize,
     pub topout_height: Option<usize>,
     pub lookahead_cap: Option<usize>,
-    pub search_defaults: SearchDefaults,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -89,32 +64,12 @@ impl HandshakeResult {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SeatOptions {
     pub budget: u64,
-    pub maxdepth: u64,
-    pub sigma: f64,
-    pub peak: f64,
-    pub halt_percent: u64,
-    pub tt_bits: u64,
 }
 
 impl SeatOptions {
     pub fn validate(&self) -> Result<(), String> {
         if self.budget == 0 || self.budget > 100_000 {
             return Err("budget must be between 1 and 100000".to_string());
-        }
-        if self.maxdepth == 0 || self.maxdepth > 12 {
-            return Err("maxdepth must be between 1 and 12".to_string());
-        }
-        if !self.sigma.is_finite() || self.sigma <= 0.0 || self.sigma > 64.0 {
-            return Err("sigma must be finite and in (0, 64]".to_string());
-        }
-        if !self.peak.is_finite() || self.peak <= 0.0 || self.peak > 2.0 {
-            return Err("peak must be finite and in (0, 2]".to_string());
-        }
-        if self.halt_percent < 51 || self.halt_percent > 100 {
-            return Err("halt_percent must be between 51 and 100".to_string());
-        }
-        if self.tt_bits < 8 || self.tt_bits > 20 {
-            return Err("tt_bits must be between 8 and 20".to_string());
         }
         Ok(())
     }
@@ -219,19 +174,12 @@ mod tests {
         let params = ConfigureParams {
             platform: Platform::Toj,
             theta: vec![1.0, 2.0],
-            options: SeatOptions {
-                budget: 100,
-                maxdepth: 6,
-                sigma: 3.0,
-                peak: 0.75,
-                halt_percent: 95,
-                tt_bits: 14,
-            },
+            options: SeatOptions { budget: 100 },
         };
         let value = serde_json::to_value(&params).unwrap();
         assert_eq!(value["platform"], "toj");
         assert_eq!(value["theta"], serde_json::json!([1.0, 2.0]));
-        assert_eq!(value["options"]["budget"], 100);
+        assert_eq!(value["options"], serde_json::json!({"budget": 100}));
         assert!(value.get("session").is_none());
         let decoded: ConfigureParams = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, params);
@@ -239,54 +187,19 @@ mod tests {
 
     #[test]
     fn seat_options_validate_ranges() {
-        let valid = SeatOptions {
-            budget: 100,
-            maxdepth: 6,
-            sigma: 3.0,
-            peak: 0.75,
-            halt_percent: 95,
-            tt_bits: 14,
-        };
+        let valid = SeatOptions { budget: 100 };
         assert!(valid.validate().is_ok());
-        let mut bad = valid.clone();
-        bad.tt_bits = 7;
-        assert!(bad.validate().is_err());
-        let mut bad = valid.clone();
-        bad.sigma = 0.0;
-        assert!(bad.validate().is_err());
+        assert!(SeatOptions { budget: 0 }.validate().is_err());
+        assert!(SeatOptions { budget: 100_001 }.validate().is_err());
     }
 
     #[test]
     fn options_use_budget_protocol_field() {
-        let options = SeatOptions {
-            budget: 100,
-            maxdepth: 6,
-            sigma: 3.0,
-            peak: 0.75,
-            halt_percent: 95,
-            tt_bits: 14,
-        };
+        let options = SeatOptions { budget: 100 };
         let value = serde_json::to_value(&options).unwrap();
-        assert_eq!(value["budget"], 100);
-        let defaults = SearchDefaults {
-            budget: 100,
-            maxdepth: 6,
-            sigma: 3.0,
-            peak: 0.75,
-            halt_percent: 95,
-            tt_bits: 14,
-        };
-        let value = serde_json::to_value(&defaults).unwrap();
-        assert_eq!(value["budget"], 100);
-        let decoded: SeatOptions = serde_json::from_value(serde_json::json!({
-            "budget": 42,
-            "maxdepth": 6,
-            "sigma": 3.0,
-            "peak": 0.75,
-            "halt_percent": 95,
-            "tt_bits": 14
-        }))
-        .unwrap();
+        assert_eq!(value, serde_json::json!({"budget": 100}));
+        let decoded: SeatOptions =
+            serde_json::from_value(serde_json::json!({"budget": 42})).unwrap();
         assert_eq!(decoded.budget, 42);
     }
 }

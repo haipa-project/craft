@@ -97,13 +97,7 @@ impl RawClient {
     }
 }
 
-fn fixture(
-    engine: &Path,
-    platform: Platform,
-    moves: u64,
-    budget: u64,
-    maxdepth: u64,
-) -> Vec<MatchJob> {
+fn fixture(engine: &Path, platform: Platform, moves: u64, budget: u64) -> Vec<MatchJob> {
     let handshake = probe_engine(engine).expect("engine handshake");
     let info = handshake.platform(platform).expect("platform info");
     let first = info.default_theta.clone();
@@ -112,7 +106,6 @@ fn fixture(
     let options = MatchOptions {
         moves,
         budget,
-        maxdepth,
         ..MatchOptions::default()
     };
     vec![
@@ -232,7 +225,7 @@ fn remote_dispatch_matches_local_results() {
     assert_eq!(snapshot.queued, 0);
     assert_eq!(snapshot.requeued, 0);
     assert_eq!(snapshot.client_list.len(), 2);
-    let jobs = fixture(&engine, Platform::Toj, 20, 20, 6);
+    let jobs = fixture(&engine, Platform::Toj, 20, 20);
     let expected = run_local_batch(
         &engine,
         &jobs,
@@ -420,7 +413,7 @@ fn raw_protocol_requeue_and_stop_probe() {
         json!({"stop": false, "wait": true, "jobs": []})
     );
 
-    let jobs = fixture(&engine, Platform::Toj, 20, 20, 6);
+    let jobs = fixture(&engine, Platform::Toj, 20, 20);
     let theta_dim = probe_engine(&engine)
         .unwrap()
         .platform(Platform::Toj)
@@ -442,7 +435,6 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(job["seed_second"], 12);
     assert_eq!(job["options"]["moves"], 20);
     assert_eq!(job["options"]["budget"], 20);
-    assert_eq!(job["options"]["maxdepth"], 6);
     assert!(recorder.contains("delegated match 1"));
     let error_submit = raw.request(
         "submit",
@@ -578,7 +570,7 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
         reporter,
     })
     .unwrap();
-    let jobs = fixture(&engine, Platform::Toj, 20, 20, 6);
+    let jobs = fixture(&engine, Platform::Toj, 20, 20);
     let expected = run_local_batch(
         &engine,
         &jobs,
@@ -626,7 +618,6 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
     let mut long_job = jobs[0].clone();
     long_job.options.moves = 400;
     long_job.options.budget = 100;
-    long_job.options.maxdepth = 6;
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_flag = cancel.clone();
     let server_clone = server.clone();
@@ -740,8 +731,6 @@ fn remote_dispatch_uses_secondary_engine_and_budget() {
             budget: 10,
             budget_first: Some(2),
             budget_second: Some(3),
-            maxdepth: 1,
-            ..MatchOptions::default()
         },
         label: "pair".to_string(),
         engine_first: EngineSlot::Primary,

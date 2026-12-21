@@ -608,7 +608,6 @@ fn jobs_assign_seats_seeds_labels_and_halves() {
     let options = MatchOptions {
         moves: 7,
         budget: 123,
-        maxdepth: 2,
         ..MatchOptions::default()
     };
     let candidates = vec![vec![1.0, 1.5], vec![2.0, 2.5]];
@@ -1359,7 +1358,6 @@ fn engine_tuner_listen_matches_local() {
     let options = MatchOptions {
         moves: 8,
         budget: 1,
-        maxdepth: 1,
         ..MatchOptions::default()
     };
     let make_config =
@@ -1437,7 +1435,6 @@ fn engine_tuner_resume_cancel_and_validation() {
     let options = MatchOptions {
         moves: 20,
         budget: 20,
-        maxdepth: 2,
         ..MatchOptions::default()
     };
     let directory = tempfile::tempdir().unwrap();

@@ -12,7 +12,6 @@ pub const FNV_OFFSET: u64 = 1469598103934665603;
 pub const FNV_PRIME: u64 = 1099511628211;
 pub const FINGERPRINT_PIECES: u64 = 100;
 pub const FINGERPRINT_BUDGET: u64 = 100;
-pub const FINGERPRINT_MAXDEPTH: u64 = 6;
 pub const FINGERPRINT_SEED: u64 = 1;
 
 pub struct FingerprintHasher {
@@ -88,7 +87,6 @@ fn compute_single_fingerprint(binary: &Path, platform: Platform) -> Result<Strin
             options: MatchOptions {
                 moves,
                 budget: FINGERPRINT_BUDGET,
-                maxdepth: FINGERPRINT_MAXDEPTH,
                 ..MatchOptions::default()
             },
             label: String::new(),

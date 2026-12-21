@@ -338,9 +338,7 @@ mod tests {
             options: MatchOptions {
                 moves: 20,
                 budget: 30,
-                maxdepth: 4,
-                sigma_first: Some(4.5),
-                tt_bits_second: Some(15),
+                budget_first: Some(25),
                 ..MatchOptions::default()
             },
             label: "probe".to_string(),
@@ -357,11 +355,9 @@ mod tests {
         assert_eq!(value["seed_first"], 11);
         assert_eq!(value["options"]["moves"], 20);
         assert_eq!(value["options"]["budget"], 30);
-        assert_eq!(value["options"]["maxdepth"], 4);
-        assert_eq!(value["options"]["sigma_first"], 4.5);
-        assert_eq!(value["options"]["tt_bits_second"], 15);
+        assert_eq!(value["options"]["budget_first"], 25);
         assert_eq!(value["label"], "probe");
-        assert!(value["options"].get("sigma_second").is_none());
+        assert!(value["options"].get("budget_second").is_none());
         let decoded: WireJob = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, wire);
         let unlabeled = WireJob {

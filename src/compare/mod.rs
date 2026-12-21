@@ -1,5 +1,5 @@
 //! The seat baseline resolves the first seat's effective options and applies them to both
-//! seats, including maxdepth and transposition table size, unlike the legacy Go tool.
+//! seats, unlike the legacy Go tool.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,6 @@ use crate::game::{
 };
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot};
-use crate::protocol::PlatformInfo;
 use crate::theta::validate_theta;
 
 const BOARD_INTERVAL: Duration = Duration::from_millis(33);
@@ -109,26 +108,15 @@ pub fn seat_adjusted_z(duel_mean: f64, seat_mean: f64, duel_se: f64, seat_se: f6
     Some((duel_mean - seat_mean) / combined)
 }
 
-fn seat_match_options(options: &MatchOptions, info: &PlatformInfo) -> Result<MatchOptions> {
+fn seat_match_options(options: &MatchOptions) -> Result<MatchOptions> {
     let first = options
-        .seat_options(info, Seat::First)
+        .seat_options(Seat::First)
         .map_err(anyhow::Error::msg)?;
     Ok(MatchOptions {
         moves: options.moves,
         budget: first.budget,
-        maxdepth: first.maxdepth,
         budget_first: None,
         budget_second: None,
-        maxdepth_first: None,
-        maxdepth_second: None,
-        sigma_first: Some(first.sigma),
-        sigma_second: Some(first.sigma),
-        peak_first: Some(first.peak),
-        peak_second: Some(first.peak),
-        halt_first: Some(first.halt_percent),
-        halt_second: Some(first.halt_percent),
-        tt_bits_first: Some(first.tt_bits),
-        tt_bits_second: Some(first.tt_bits),
     })
 }
 
@@ -392,7 +380,7 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
         .match_options
         .validate()
         .map_err(anyhow::Error::msg)?;
-    let seat_options = seat_match_options(&config.match_options, first_info)?;
+    let seat_options = seat_match_options(&config.match_options)?;
     let duel_options = config.match_options.clone();
     let duel_engine_second = if config.engines.second.is_some() {
         EngineSlot::Secondary
@@ -660,29 +648,7 @@ mod tests {
     use super::*;
     use crate::game::PlayerResult;
     use crate::progress::DiscardReporter;
-    use crate::protocol::SearchDefaults;
     use std::path::PathBuf;
-
-    fn info() -> PlatformInfo {
-        PlatformInfo {
-            name: Platform::Toj,
-            theta_dim: 4,
-            default_theta: vec![1.0, 2.0, 3.0, 4.0],
-            board_width: 10,
-            board_height: 24,
-            visible_height: 20,
-            topout_height: Some(20),
-            lookahead_cap: None,
-            search_defaults: SearchDefaults {
-                budget: 100,
-                maxdepth: 6,
-                sigma: 3.0,
-                peak: 0.75,
-                halt_percent: 95,
-                tt_bits: 14,
-            },
-        }
-    }
 
     fn player(attack: u64, raw_attack: u64, clear: u64, moves: u64, dead: bool) -> PlayerResult {
         PlayerResult {
@@ -742,7 +708,6 @@ mod tests {
             match_options: MatchOptions {
                 moves: 12,
                 budget: 1,
-                maxdepth: 1,
                 ..MatchOptions::default()
             },
             threads: 1,
@@ -802,50 +767,27 @@ mod tests {
         let options = MatchOptions {
             moves: 50,
             budget: 100,
-            maxdepth: 6,
             budget_first: Some(200),
             budget_second: Some(300),
-            maxdepth_first: Some(8),
-            maxdepth_second: Some(4),
-            sigma_first: Some(4.5),
-            sigma_second: Some(3.8),
-            peak_first: Some(0.9),
-            peak_second: Some(0.6),
-            halt_first: Some(80),
-            halt_second: Some(70),
-            tt_bits_first: Some(16),
-            tt_bits_second: Some(12),
         };
-        let baseline = seat_match_options(&options, &info()).unwrap();
+        let baseline = seat_match_options(&options).unwrap();
         assert_eq!(baseline.moves, 50);
         assert_eq!(baseline.budget, 200);
-        assert_eq!(baseline.maxdepth, 8);
         assert_eq!(baseline.budget_first, None);
         assert_eq!(baseline.budget_second, None);
-        assert_eq!(baseline.maxdepth_first, None);
-        assert_eq!(baseline.maxdepth_second, None);
-        assert_eq!(baseline.sigma_first, Some(4.5));
-        assert_eq!(baseline.sigma_second, Some(4.5));
-        assert_eq!(baseline.peak_first, Some(0.9));
-        assert_eq!(baseline.peak_second, Some(0.9));
-        assert_eq!(baseline.halt_first, Some(80));
-        assert_eq!(baseline.halt_second, Some(80));
-        assert_eq!(baseline.tt_bits_first, Some(16));
-        assert_eq!(baseline.tt_bits_second, Some(16));
-        let first = baseline.seat_options(&info(), Seat::First).unwrap();
-        let second = baseline.seat_options(&info(), Seat::Second).unwrap();
+        let first = baseline.seat_options(Seat::First).unwrap();
+        let second = baseline.seat_options(Seat::Second).unwrap();
         assert_eq!(first, second);
-        assert_eq!(first.tt_bits, 16);
-        assert_eq!(first.maxdepth, 8);
+        assert_eq!(first.budget, 200);
     }
 
     #[test]
     fn seat_baseline_defaults_match_resolved_first_seat() {
         let options = MatchOptions::default();
-        let expected = options.seat_options(&info(), Seat::First).unwrap();
-        let baseline = seat_match_options(&options, &info())
+        let expected = options.seat_options(Seat::First).unwrap();
+        let baseline = seat_match_options(&options)
             .unwrap()
-            .seat_options(&info(), Seat::Second)
+            .seat_options(Seat::Second)
             .unwrap();
         assert_eq!(baseline, expected);
     }
@@ -1089,8 +1031,6 @@ mod tests {
             budget: 100,
             budget_first: Some(2),
             budget_second: Some(3),
-            maxdepth: 1,
-            ..MatchOptions::default()
         };
         let configure = |listen: Option<String>| {
             let mut config = base_config(engine.clone(), theta.clone(), theta.clone());
@@ -1120,7 +1060,6 @@ mod tests {
         let options = MatchOptions {
             moves: 8,
             budget: 1,
-            maxdepth: 1,
             ..MatchOptions::default()
         };
         let configure = |listen: Option<String>| {
