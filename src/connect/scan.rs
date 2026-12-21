@@ -25,6 +25,10 @@ pub fn scan_engines(
     if cancel.load(Ordering::Relaxed) {
         return Ok(Vec::new());
     }
+    crate::engine::probe_engine(&engines.first)?;
+    if let Some(second) = &engines.second {
+        crate::engine::probe_engine(second)?;
+    }
     let subnets = local_subnets()?;
     let addresses = subnet_addrs(&subnets, DEFAULT_PORT);
     probe_addrs(engines, &addresses, cancel)
@@ -129,7 +133,10 @@ fn probe_host(addr: SocketAddr, timeout: Duration) -> Option<ProbeReply> {
     stream.set_write_timeout(Some(timeout)).ok()?;
     let _ = stream.set_nodelay(true);
     let mut rpc = RpcClient::new(stream).ok()?;
-    rpc.call(COMMAND_PROBE, &EmptyParams {}).ok()
+    let reply = rpc
+        .call_versioned::<ProbeReply>(COMMAND_PROBE, &EmptyParams {}, CONNECT_VERSION)
+        .ok()?;
+    (!reply.stopped).then_some(reply)
 }
 
 fn probe_addrs(
@@ -158,9 +165,6 @@ fn probe_addrs(
                 let Some(reply) = probe_host(address, SCAN_TIMEOUT) else {
                     continue;
                 };
-                if reply.version != CONNECT_VERSION {
-                    continue;
-                }
                 let local = {
                     let mut cache = fingerprints.lock().expect("fingerprint cache poisoned");
                     if let Some(entry) = cache.get(&reply.platform) {
@@ -351,10 +355,42 @@ mod tests {
         assert_eq!(reply.fingerprint, "abc");
         assert!(!reply.stopped);
         server.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stopped_addr = listener.local_addr().unwrap();
+        let stopped_server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let reply = ProbeReply {
+                version: CONNECT_VERSION,
+                platform: Platform::Toj,
+                fingerprint: "def".to_string(),
+                stopped: true,
+            };
+            let response = serde_json::json!({"data": reply});
+            writer
+                .write_all(serde_json::to_string(&response).unwrap().as_bytes())
+                .unwrap();
+            writer.write_all(b"\n").unwrap();
+            writer.flush().unwrap();
+        });
+        assert!(probe_host(stopped_addr, Duration::from_millis(500)).is_none());
+        stopped_server.join().unwrap();
         let dead = {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap()
         };
         assert!(probe_host(dead, Duration::from_millis(100)).is_none());
+    }
+
+    #[test]
+    fn scan_engines_validates_engine_before_network_scan() {
+        let engines = EngineBinaries::single("/nonexistent/haipa_engine");
+        let error = scan_engines(&engines, std::sync::Arc::new(AtomicBool::new(false)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot start engine service"), "{error}");
     }
 }

@@ -478,26 +478,23 @@ fn establish_session(
         .map_err(|error| EstablishError::Retry(error.to_string()))?;
     let mut rpc =
         RpcClient::new(stream).map_err(|error| EstablishError::Retry(error.to_string()))?;
-    let probe: ProbeReply = match rpc.call(COMMAND_PROBE, &EmptyParams {}) {
-        Ok(reply) => reply,
-        Err(RpcError::Remote { code, message }) => {
-            return Err(EstablishError::Fatal(anyhow!(
-                "host rejected probe [{code}]: {message}"
-            )));
-        }
-        Err(RpcError::Protocol(message)) => {
-            return Err(EstablishError::Fatal(anyhow!(
-                "invalid host probe response: {message}"
-            )));
-        }
-        Err(RpcError::Io(message)) => return Err(EstablishError::Retry(message)),
-    };
-    if probe.version != CONNECT_VERSION {
-        return Err(EstablishError::Fatal(anyhow!(
-            "protocol version {}, helper needs {}",
-            probe.version,
-            CONNECT_VERSION
-        )));
+    let probe: ProbeReply =
+        match rpc.call_versioned(COMMAND_PROBE, &EmptyParams {}, CONNECT_VERSION) {
+            Ok(reply) => reply,
+            Err(RpcError::Remote { code, message }) => {
+                return Err(EstablishError::Fatal(anyhow!(
+                    "host rejected probe [{code}]: {message}"
+                )));
+            }
+            Err(RpcError::Protocol(message)) => {
+                return Err(EstablishError::Fatal(anyhow!(
+                    "invalid host probe response: {message}"
+                )));
+            }
+            Err(RpcError::Io(message)) => return Err(EstablishError::Retry(message)),
+        };
+    if probe.stopped {
+        return Err(EstablishError::Retry("host is stopping".to_string()));
     }
     let local_fingerprint = match fingerprints.get(&probe.platform) {
         Some(fingerprint) => fingerprint.clone(),
@@ -543,7 +540,7 @@ fn establish_session(
             platform: probe.platform,
             fingerprint: local_fingerprint.clone(),
         };
-        let reply: ProbeReply = match rpc.call(COMMAND_HELLO, &hello) {
+        let reply: ProbeReply = match rpc.call_versioned(COMMAND_HELLO, &hello, CONNECT_VERSION) {
             Ok(reply) => reply,
             Err(RpcError::Remote { code, message }) => {
                 return Err(EstablishError::Fatal(anyhow!(
@@ -557,13 +554,6 @@ fn establish_session(
             }
             Err(RpcError::Io(message)) => return Err(EstablishError::Retry(message)),
         };
-        if reply.version != CONNECT_VERSION {
-            return Err(EstablishError::Fatal(anyhow!(
-                "protocol version {}, helper needs {}",
-                reply.version,
-                CONNECT_VERSION
-            )));
-        }
         if reply.platform != probe.platform {
             return Err(EstablishError::Fatal(anyhow!(
                 "host platform {} does not match probed platform {}",
@@ -890,17 +880,8 @@ fn watchdog_thread(shared: Arc<SessionShared>, state: Arc<ClientState>, address:
             }
             thread::sleep((deadline - now).min(POLL_SLICE));
         }
-        match rpc.call::<ProbeReply>(COMMAND_PROBE, &EmptyParams {}) {
+        match rpc.call_versioned::<ProbeReply>(COMMAND_PROBE, &EmptyParams {}, CONNECT_VERSION) {
             Ok(reply) => {
-                if reply.version != CONNECT_VERSION {
-                    let message = format!(
-                        "host protocol version {}, helper needs {}",
-                        reply.version, CONNECT_VERSION
-                    );
-                    let _ = state.connection_lost(&message);
-                    shared.fail(message);
-                    return;
-                }
                 if reply.stopped {
                     shared.host_stopped.store(true, Ordering::Relaxed);
                     let _ = state.host_stopped();
@@ -1093,7 +1074,7 @@ mod tests {
             let request: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
             assert_eq!(request["command"], "probe");
             let response = serde_json::json!({
-                "data": {"version": CONNECT_VERSION + 1, "platform": "toj", "fingerprint": "x", "stopped": false}
+                "data": {"version": CONNECT_VERSION + 1}
             });
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
@@ -1113,6 +1094,50 @@ mod tests {
         let error = run_client(config).unwrap_err().to_string();
         assert!(error.contains("protocol version"), "{error}");
         assert!(error.contains('2') && error.contains('1'), "{error}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn establish_session_stops_before_fingerprinting_a_stopped_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            use std::io::{BufRead, Write};
+            reader.read_line(&mut line).unwrap();
+            let response = serde_json::json!({
+                "data": {"version": CONNECT_VERSION, "platform": "toj", "fingerprint": "x", "stopped": true}
+            });
+            writer
+                .write_all(serde_json::to_string(&response).unwrap().as_bytes())
+                .unwrap();
+            writer.write_all(b"\n").unwrap();
+            writer.flush().unwrap();
+        });
+        let config = ClientConfig {
+            address: addr.to_string(),
+            workers: 1,
+            reserve: 0,
+            max_retries: 0,
+            engines: crate::game::EngineBinaries::single("missing-engine"),
+            reporter: Arc::new(DiscardReporter),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let state = Arc::new(ClientState::new(
+            config.address.clone(),
+            config.workers,
+            1,
+            config.reporter.clone(),
+        ));
+        let mut fingerprints = HashMap::new();
+        match establish_session(&config, &state, &mut fingerprints) {
+            Err(EstablishError::Retry(message)) => assert_eq!(message, "host is stopping"),
+            _ => panic!("stopped host was not rejected as retry"),
+        }
+        assert!(fingerprints.is_empty());
         server.join().unwrap();
     }
 

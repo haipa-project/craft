@@ -68,7 +68,7 @@ fn move_requires_configure_on_connection() {
     let error = client
         .move_piece(&move_params)
         .expect_err("move before configure must fail");
-    assert!(error.to_string().contains("not_configured"), "{error}");
+    assert!(format!("{error:#}").contains("not_configured"), "{error:#}");
     client
         .configure(&ConfigureParams {
             platform: Platform::Toj,

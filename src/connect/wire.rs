@@ -187,6 +187,37 @@ impl RpcClient {
         command: &str,
         data: &impl Serialize,
     ) -> Result<T, RpcError> {
+        let data = self.call_value(command, data)?;
+        serde_json::from_value(data).map_err(|error| {
+            RpcError::Protocol(format!("invalid data for host command {command}: {error}"))
+        })
+    }
+
+    pub fn call_versioned<T: DeserializeOwned>(
+        &mut self,
+        command: &str,
+        data: &impl Serialize,
+        expected_version: u32,
+    ) -> Result<T, RpcError> {
+        let value = self.call_value(command, data)?;
+        let version = value.get("version").and_then(Value::as_u64);
+        if version != Some(expected_version as u64) {
+            let message = match version {
+                Some(received) => {
+                    format!("host protocol version {received}, helper needs {expected_version}")
+                }
+                None => format!(
+                    "host response has no integer protocol version, helper needs {expected_version}"
+                ),
+            };
+            return Err(RpcError::Protocol(message));
+        }
+        serde_json::from_value(value).map_err(|error| {
+            RpcError::Protocol(format!("invalid data for host command {command}: {error}"))
+        })
+    }
+
+    pub fn call_value(&mut self, command: &str, data: &impl Serialize) -> Result<Value, RpcError> {
         let frame = serde_json::json!({"command": command, "data": data});
         let line = serde_json::to_string(&frame)
             .map_err(|error| RpcError::Protocol(format!("cannot encode host request: {error}")))?;
@@ -209,22 +240,30 @@ impl RpcClient {
         }
         let frame: Value = serde_json::from_str(response.trim_end())
             .map_err(|error| RpcError::Protocol(format!("host sent invalid JSON: {error}")))?;
-        if let Some(error) = frame.get("error") {
-            let error: ResponseError = serde_json::from_value(error.clone()).map_err(|error| {
-                RpcError::Protocol(format!("invalid host error frame: {error}"))
-            })?;
-            return Err(RpcError::Remote {
-                code: error.code,
-                message: error.message,
-            });
+        let object = frame
+            .as_object()
+            .ok_or_else(|| RpcError::Protocol("host response must be a JSON object".to_string()))?;
+        let data = object.get("data");
+        let error = object.get("error");
+        match (data, error) {
+            (Some(_), Some(_)) => Err(RpcError::Protocol(
+                "host response contains both data and error".to_string(),
+            )),
+            (None, None) => Err(RpcError::Protocol(
+                "host response has neither data nor error".to_string(),
+            )),
+            (Some(data), None) => Ok(data.clone()),
+            (None, Some(error)) => {
+                let error: ResponseError =
+                    serde_json::from_value(error.clone()).map_err(|error| {
+                        RpcError::Protocol(format!("invalid host error frame: {error}"))
+                    })?;
+                Err(RpcError::Remote {
+                    code: error.code,
+                    message: error.message,
+                })
+            }
         }
-        let data = frame
-            .get("data")
-            .cloned()
-            .ok_or_else(|| RpcError::Protocol("host response has no data".to_string()))?;
-        serde_json::from_value(data).map_err(|error| {
-            RpcError::Protocol(format!("invalid data for host command {command}: {error}"))
-        })
     }
 }
 
@@ -256,7 +295,14 @@ pub fn parse_request(line: &str) -> Result<RequestFrame, EnvelopeError> {
     let data = object
         .get("data")
         .cloned()
-        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        .ok_or_else(|| EnvelopeError::InvalidRequest {
+            message: "request has no data".to_string(),
+        })?;
+    if !data.is_object() {
+        return Err(EnvelopeError::InvalidRequest {
+            message: "data must be an object".to_string(),
+        });
+    }
     Ok(RequestFrame {
         command: command.to_string(),
         data,
@@ -464,12 +510,54 @@ mod tests {
             }
             _ => panic!("missing command accepted"),
         }
+        match parse_request(r#"{"command":"probe"}"#) {
+            Err(EnvelopeError::InvalidRequest { message }) => {
+                assert!(message.contains("data"));
+            }
+            _ => panic!("missing data accepted"),
+        }
+        match parse_request(r#"{"command":"probe","data":123}"#) {
+            Err(EnvelopeError::InvalidRequest { message }) => {
+                assert!(message.contains("object"));
+            }
+            _ => panic!("non-object data accepted"),
+        }
         let success = success_frame(&Ack { stop: false });
         assert_eq!(success, serde_json::json!({"data": {"stop": false}}));
         let error = error_frame(ERROR_INVALID_JSON, "bad");
         assert_eq!(error["error"]["code"], "invalid_json");
         assert_eq!(error["error"]["message"], "bad");
         assert!(error.get("id").is_none());
+    }
+
+    #[test]
+    fn rpc_client_rejects_responses_with_both_data_and_error_or_neither() {
+        for response in [
+            serde_json::json!({"data": {}, "error": {"code": "invalid_request", "message": "both"}}),
+            serde_json::json!({}),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                writer
+                    .write_all(serde_json::to_string(&response).unwrap().as_bytes())
+                    .unwrap();
+                writer.write_all(b"\n").unwrap();
+                writer.flush().unwrap();
+            });
+            let stream = TcpStream::connect(addr).unwrap();
+            let mut client = RpcClient::new(stream).unwrap();
+            let error = client
+                .call::<ProbeReply>(COMMAND_PROBE, &EmptyParams {})
+                .unwrap_err();
+            assert!(matches!(error, RpcError::Protocol(_)), "{error:?}");
+            server.join().unwrap();
+        }
     }
 
     #[test]

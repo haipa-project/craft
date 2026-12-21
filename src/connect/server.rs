@@ -602,11 +602,7 @@ impl ServerInner {
             thread::sleep(CLOSE_POLL);
         }
         let state = self.lock();
-        for connection in state
-            .connections
-            .values()
-            .filter(|connection| connection.registered)
-        {
+        for connection in state.connections.values() {
             let _ = connection.stream.shutdown(Shutdown::Both);
         }
         self.cond.notify_all();
@@ -736,14 +732,9 @@ impl ServerInner {
             COMMAND_PROBE => self
                 .handle_probe()
                 .map(|reply| serde_json::to_value(reply).expect("probe reply serializes")),
-            COMMAND_HELLO => {
-                let data = match parse_data::<HelloParams>(request.data) {
-                    Ok(data) => data,
-                    Err(error) => return error_frame(error.code, &error.message),
-                };
-                self.handle_hello(conn_id, data)
-                    .map(|reply| serde_json::to_value(reply).expect("hello reply serializes"))
-            }
+            COMMAND_HELLO => self
+                .handle_hello(conn_id, request.data)
+                .map(|reply| serde_json::to_value(reply).expect("hello reply serializes")),
             COMMAND_WORK => {
                 let data = match parse_data::<WorkParams>(request.data) {
                     Ok(data) => data,
@@ -780,13 +771,15 @@ impl ServerInner {
         })
     }
 
-    fn handle_hello(&self, conn_id: u64, params: HelloParams) -> Result<ProbeReply, RequestError> {
-        if params.version != CONNECT_VERSION {
-            return Err(RequestError::unsupported_version(format!(
-                "protocol version {}, host needs {}",
-                params.version, CONNECT_VERSION
-            )));
+    fn handle_hello(&self, conn_id: u64, data: Value) -> Result<ProbeReply, RequestError> {
+        if let Some(version) = data.get("version").and_then(Value::as_u64) {
+            if version != CONNECT_VERSION as u64 {
+                return Err(RequestError::unsupported_version(format!(
+                    "protocol version {version}, host needs {CONNECT_VERSION}"
+                )));
+            }
         }
+        let params: HelloParams = parse_data(data)?;
         if params.workers < 1 || params.workers > MAX_WORKERS {
             return Err(RequestError::invalid_request(format!(
                 "workers must be between 1 and {MAX_WORKERS}"

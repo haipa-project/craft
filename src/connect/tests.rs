@@ -330,6 +330,18 @@ fn raw_protocol_requeue_and_stop_probe() {
         .chars()
         .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
     let mut raw = RawClient::connect(server.addr());
+    let missing_data = raw.raw(r#"{"command":"probe"}"#);
+    assert_eq!(missing_data["error"]["code"], "invalid_request");
+    assert!(missing_data["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("data"));
+    let non_object_data = raw.request("probe", json!(123));
+    assert_eq!(non_object_data["error"]["code"], "invalid_request");
+    assert!(non_object_data["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("object"));
     let probe = raw.request("probe", json!({}));
     assert_eq!(probe["data"]["version"], 1);
     assert_eq!(probe["data"]["platform"], "toj");
@@ -352,6 +364,11 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert!(
         message.contains("protocol version") && message.contains('2') && message.contains('1'),
         "{message}"
+    );
+    let future_version_without_fields = raw.request("hello", json!({"version": 2}));
+    assert_eq!(
+        future_version_without_fields["error"]["code"],
+        "unsupported_version"
     );
     let zero_workers = raw.request(
         "hello",

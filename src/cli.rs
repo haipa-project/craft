@@ -241,6 +241,10 @@ fn optional_theta(spec: &str, defaults: &[f64]) -> Result<Option<Vec<f64>>> {
     Ok(Some(values))
 }
 
+fn validate_named_theta(spec: &str, values: &[f64], dim: usize) -> Result<()> {
+    validate_theta(values, dim).with_context(|| format!("invalid theta {spec}"))
+}
+
 fn validate_reserve(reserve: Option<usize>) -> Result<()> {
     if let Some(value) = reserve {
         if value == 0 || value > connect::MAX_RESERVE {
@@ -271,8 +275,10 @@ fn run_tune(
     let info = handshake
         .platform(args.platform)
         .map_err(anyhow::Error::msg)?;
-    let center = optional_theta(&args.center, &info.default_theta)?;
-    let anchor = optional_theta(&args.anchor, &info.default_theta)?;
+    let center =
+        optional_theta(&args.center, &info.default_theta).context("invalid center theta")?;
+    let anchor =
+        optional_theta(&args.anchor, &info.default_theta).context("invalid anchor theta")?;
     let threads = args.threads.unwrap_or(0);
     let config = TunerConfig {
         platform: args.platform,
@@ -379,8 +385,8 @@ fn run_compare(
         .with_context(|| format!("cannot resolve first theta {}", args.first))?;
     let second_theta = resolve_theta(&args.second, &second_info.default_theta)
         .with_context(|| format!("cannot resolve second theta {}", args.second))?;
-    validate_theta(&first_theta, first_info.theta_dim)?;
-    validate_theta(&second_theta, second_info.theta_dim)?;
+    validate_named_theta(&args.first, &first_theta, first_info.theta_dim)?;
+    validate_named_theta(&args.second, &second_theta, second_info.theta_dim)?;
     let threads = args.threads.unwrap_or(0);
     let config = CompareConfig {
         platform: args.platform,

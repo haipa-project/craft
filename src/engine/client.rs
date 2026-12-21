@@ -39,6 +39,7 @@ pub struct EngineClient {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    binary: PathBuf,
     handshake: HandshakeResult,
 }
 
@@ -51,7 +52,7 @@ impl EngineClient {
             .spawn()
             .with_context(|| {
                 format!(
-                    "cannot start engine service {}; pass --engine <path> or set HAIPA_ENGINE",
+                    "cannot start engine service {}; check the configured engine path (--engine/--engine-first/--engine-second, HAIPA_ENGINE, or the TUI engine selector)",
                     binary.display()
                 )
             })?;
@@ -61,6 +62,7 @@ impl EngineClient {
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
+            binary: binary.to_path_buf(),
             handshake: HandshakeResult {
                 protocol: String::new(),
                 version: 0,
@@ -84,20 +86,53 @@ impl EngineClient {
         )?;
         if result.protocol != PROTOCOL_NAME || result.version != PROTOCOL_VERSION {
             bail!(
-                "engine handshake is {} version {}, expected {} version {}",
+                "engine {} handshake is {} version {}, expected {} version {}",
+                binary.display(),
                 result.protocol,
                 result.version,
                 PROTOCOL_NAME,
                 PROTOCOL_VERSION
             );
         }
+        if result.platforms.len() != Platform::ALL.len()
+            || result
+                .platforms
+                .iter()
+                .zip(Platform::ALL)
+                .any(|(info, expected)| info.name != expected)
+        {
+            bail!(
+                "engine {} handshake must report platforms toj, botris, io in order",
+                binary.display()
+            );
+        }
         for platform in Platform::ALL {
-            let info = result.platform(platform).map_err(anyhow::Error::msg)?;
+            let info = result
+                .platform(platform)
+                .map_err(|message| anyhow::anyhow!("engine {}: {message}", binary.display()))?;
             if info.theta_dim != info.default_theta.len() || info.theta_dim == 0 {
-                bail!("engine platform {platform} reports an inconsistent theta dimension");
+                bail!(
+                    "engine {} platform {platform} reports an inconsistent theta dimension",
+                    binary.display()
+                );
             }
             if !info.default_theta.iter().all(|value| value.is_finite()) {
-                bail!("engine platform {platform} default theta contains non-finite values");
+                bail!(
+                    "engine {} platform {platform} default theta contains non-finite values",
+                    binary.display()
+                );
+            }
+            if info.board_width != crate::protocol::BOARD_WIDTH
+                || info.board_height != crate::protocol::BOARD_HEIGHT
+            {
+                bail!(
+                    "engine {} platform {platform} reports board {}x{}, expected {}x{}",
+                    binary.display(),
+                    info.board_width,
+                    info.board_height,
+                    crate::protocol::BOARD_WIDTH,
+                    crate::protocol::BOARD_HEIGHT
+                );
             }
         }
         client.handshake = result;
@@ -139,6 +174,11 @@ impl EngineClient {
     }
 
     fn call<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
+        self.call_raw(command, data)
+            .with_context(|| format!("engine {} command {command}", self.binary.display()))
+    }
+
+    fn call_raw<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
         let frame = serde_json::json!({"command": command, "data": data});
         let line = serde_json::to_string(&frame).context("cannot encode engine request")?;
         {
@@ -169,17 +209,22 @@ impl EngineClient {
                 response.trim_end()
             )
         })?;
-        if let Some(error) = frame.get("error") {
-            let error: ResponseError =
-                serde_json::from_value(error.clone()).context("invalid engine error frame")?;
-            bail!("engine error [{}]: {}", error.code, error.message);
+        let object = frame
+            .as_object()
+            .context("engine response must be a JSON object")?;
+        let data = object.get("data");
+        let error = object.get("error");
+        match (data, error) {
+            (Some(_), Some(_)) => bail!("engine response contains both data and error"),
+            (None, None) => bail!("engine response has neither data nor error"),
+            (None, Some(error)) => {
+                let error: ResponseError =
+                    serde_json::from_value(error.clone()).context("invalid engine error frame")?;
+                bail!("engine error [{}]: {}", error.code, error.message);
+            }
+            (Some(data), None) => serde_json::from_value(data.clone())
+                .with_context(|| format!("invalid data for engine command {command}")),
         }
-        let data = frame
-            .get("data")
-            .cloned()
-            .context("engine response has no data")?;
-        serde_json::from_value(data)
-            .with_context(|| format!("invalid data for engine command {command}"))
     }
 }
 
