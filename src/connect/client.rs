@@ -1091,8 +1091,8 @@ mod tests {
             use std::io::{BufRead, Write};
             reader.read_line(&mut line).unwrap();
             let request: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            assert_eq!(request["method"], "probe");
             let response = serde_json::json!({
-                "id": request["id"],
                 "result": {"version": CONNECT_VERSION + 1, "platform": "toj", "fingerprint": "x", "stopped": false}
             });
             writer

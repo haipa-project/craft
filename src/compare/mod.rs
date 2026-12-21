@@ -1070,15 +1070,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let first_engine = directory.path().join("engine_a");
         let second_engine = directory.path().join("engine_b");
-        std::fs::copy(&engine, &first_engine).unwrap();
-        std::fs::copy(&engine, &second_engine).unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&first_engine, std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            std::fs::set_permissions(&second_engine, std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            let target = std::fs::canonicalize(&engine).unwrap();
+            std::os::unix::fs::symlink(&target, &first_engine).unwrap();
+            std::os::unix::fs::symlink(&target, &second_engine).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::copy(&engine, &first_engine).unwrap();
+            std::fs::copy(&engine, &second_engine).unwrap();
         }
         let handshake = probe_engine(&engine).unwrap();
         let dim = handshake.platform(Platform::Toj).unwrap().theta_dim;

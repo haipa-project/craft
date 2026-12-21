@@ -39,7 +39,6 @@ pub struct EngineClient {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
-    next_id: u64,
     handshake: HandshakeResult,
 }
 
@@ -62,7 +61,6 @@ impl EngineClient {
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
-            next_id: 1,
             handshake: HandshakeResult {
                 protocol: String::new(),
                 version: 0,
@@ -144,9 +142,7 @@ impl EngineClient {
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, params: &impl Serialize) -> Result<T> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let frame = serde_json::json!({"id": id, "method": method, "params": params});
+        let frame = serde_json::json!({"method": method, "params": params});
         let line = serde_json::to_string(&frame).context("cannot encode engine request")?;
         {
             let stdin = self.stdin.as_mut().context("engine stdin is closed")?;
@@ -176,10 +172,6 @@ impl EngineClient {
                 response.trim_end()
             )
         })?;
-        let response_id = frame.get("id").and_then(Value::as_u64);
-        if response_id != Some(id) {
-            bail!("engine response id {response_id:?} does not match request id {id}");
-        }
         if let Some(error) = frame.get("error") {
             let error: ResponseError =
                 serde_json::from_value(error.clone()).context("invalid engine error frame")?;

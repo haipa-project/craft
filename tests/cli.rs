@@ -105,13 +105,16 @@ fn compare_accepts_per_player_engine_and_budget_flags() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("engine_a");
     let second = dir.path().join("engine_b");
-    std::fs::copy(&engine, &first).unwrap();
-    std::fs::copy(&engine, &second).unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = std::fs::canonicalize(&engine).unwrap();
+        std::os::unix::fs::symlink(&target, &first).unwrap();
+        std::os::unix::fs::symlink(&target, &second).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::copy(&engine, &first).unwrap();
+        std::fs::copy(&engine, &second).unwrap();
     }
     let output = Command::new(binary())
         .args([

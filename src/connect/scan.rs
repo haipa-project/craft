@@ -338,7 +338,7 @@ mod tests {
                 fingerprint: "abc".to_string(),
                 stopped: false,
             };
-            let response = serde_json::json!({"id": request["id"], "result": reply});
+            let response = serde_json::json!({"result": reply});
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
                 .unwrap();

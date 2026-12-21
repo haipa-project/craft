@@ -165,7 +165,6 @@ impl std::error::Error for RpcError {}
 pub struct RpcClient {
     writer: TcpStream,
     reader: BufReader<TcpStream>,
-    next_id: u64,
 }
 
 impl RpcClient {
@@ -176,7 +175,6 @@ impl RpcClient {
         Ok(Self {
             writer: stream,
             reader: BufReader::new(reader_stream),
-            next_id: 1,
         })
     }
 
@@ -189,9 +187,7 @@ impl RpcClient {
         method: &str,
         params: &impl Serialize,
     ) -> Result<T, RpcError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let frame = serde_json::json!({"id": id, "method": method, "params": params});
+        let frame = serde_json::json!({"method": method, "params": params});
         let line = serde_json::to_string(&frame)
             .map_err(|error| RpcError::Protocol(format!("cannot encode host request: {error}")))?;
         self.writer
@@ -213,12 +209,6 @@ impl RpcClient {
         }
         let frame: Value = serde_json::from_str(response.trim_end())
             .map_err(|error| RpcError::Protocol(format!("host sent invalid JSON: {error}")))?;
-        let response_id = frame.get("id").and_then(Value::as_u64);
-        if response_id != Some(id) {
-            return Err(RpcError::Protocol(format!(
-                "host response id {response_id:?} does not match request id {id}"
-            )));
-        }
         if let Some(error) = frame.get("error") {
             let error: ResponseError = serde_json::from_value(error.clone()).map_err(|error| {
                 RpcError::Protocol(format!("invalid host error frame: {error}"))
@@ -239,7 +229,6 @@ impl RpcClient {
 }
 
 pub struct RequestFrame {
-    pub id: Value,
     pub method: String,
     pub params: Value,
 }
@@ -247,7 +236,7 @@ pub struct RequestFrame {
 #[derive(Debug)]
 pub enum EnvelopeError {
     InvalidJson(String),
-    InvalidRequest { id: Value, message: String },
+    InvalidRequest { message: String },
 }
 
 pub fn parse_request(line: &str) -> Result<RequestFrame, EnvelopeError> {
@@ -256,15 +245,12 @@ pub fn parse_request(line: &str) -> Result<RequestFrame, EnvelopeError> {
     let object = value
         .as_object()
         .ok_or_else(|| EnvelopeError::InvalidRequest {
-            id: Value::Null,
             message: "request must be a JSON object".to_string(),
         })?;
-    let id = object.get("id").cloned().unwrap_or(Value::Null);
     let method = object
         .get("method")
         .and_then(Value::as_str)
         .ok_or_else(|| EnvelopeError::InvalidRequest {
-            id: id.clone(),
             message: "request has no method".to_string(),
         })?;
     let params = object
@@ -272,18 +258,17 @@ pub fn parse_request(line: &str) -> Result<RequestFrame, EnvelopeError> {
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     Ok(RequestFrame {
-        id,
         method: method.to_string(),
         params,
     })
 }
 
-pub fn success_frame(id: Value, result: &impl Serialize) -> Value {
-    serde_json::json!({"id": id, "result": result})
+pub fn success_frame(result: &impl Serialize) -> Value {
+    serde_json::json!({"result": result})
 }
 
-pub fn error_frame(id: Value, code: &str, message: &str) -> Value {
-    serde_json::json!({"id": id, "error": {"code": code, "message": message}})
+pub fn error_frame(code: &str, message: &str) -> Value {
+    serde_json::json!({"error": {"code": code, "message": message}})
 }
 
 #[cfg(test)]
@@ -470,30 +455,25 @@ mod tests {
 
     #[test]
     fn request_parsing_handles_envelopes_and_errors() {
-        let frame = parse_request(r#"{"id":4,"method":"probe","params":{},"extra":1}"#).unwrap();
-        assert_eq!(frame.id, serde_json::json!(4));
+        let frame = parse_request(r#"{"method":"probe","params":{},"extra":1}"#).unwrap();
         assert_eq!(frame.method, "probe");
         assert_eq!(frame.params, serde_json::json!({}));
         match parse_request("not json") {
             Err(EnvelopeError::InvalidJson(message)) => assert!(!message.is_empty()),
             _ => panic!("invalid JSON accepted"),
         }
-        match parse_request(r#"{"id":5}"#) {
-            Err(EnvelopeError::InvalidRequest { id, message }) => {
-                assert_eq!(id, serde_json::json!(5));
+        match parse_request(r#"{"params":{}}"#) {
+            Err(EnvelopeError::InvalidRequest { message }) => {
                 assert!(message.contains("method"));
             }
             _ => panic!("missing method accepted"),
         }
-        let success = success_frame(serde_json::json!(7), &Ack { stop: false });
-        assert_eq!(
-            success,
-            serde_json::json!({"id": 7, "result": {"stop": false}})
-        );
-        let error = error_frame(Value::Null, ERROR_INVALID_JSON, "bad");
-        assert_eq!(error["id"], Value::Null);
+        let success = success_frame(&Ack { stop: false });
+        assert_eq!(success, serde_json::json!({"result": {"stop": false}}));
+        let error = error_frame(ERROR_INVALID_JSON, "bad");
         assert_eq!(error["error"]["code"], "invalid_json");
         assert_eq!(error["error"]["message"], "bad");
+        assert!(error.get("id").is_none());
     }
 
     #[test]
@@ -507,9 +487,9 @@ mod tests {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
-            let id = request["id"].clone();
             assert_eq!(request["method"], "probe");
-            let response = serde_json::json!({"id": id, "result": {"version": 1, "platform": "toj", "fingerprint": "abc", "stopped": false}});
+            assert!(request.get("id").is_none());
+            let response = serde_json::json!({"result": {"version": 1, "platform": "toj", "fingerprint": "abc", "stopped": false}});
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
                 .unwrap();
@@ -518,7 +498,9 @@ mod tests {
             line.clear();
             reader.read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
-            let response = serde_json::json!({"id": request["id"], "error": {"code": "fingerprint_mismatch", "message": "nope"}});
+            assert_eq!(request["method"], "hello");
+            let response =
+                serde_json::json!({"error": {"code": "fingerprint_mismatch", "message": "nope"}});
             writer
                 .write_all(serde_json::to_string(&response).unwrap().as_bytes())
                 .unwrap();

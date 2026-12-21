@@ -732,7 +732,6 @@ impl ServerInner {
     }
 
     fn handle_request(&self, conn_id: u64, request: RequestFrame) -> Value {
-        let id = request.id;
         let result: Result<Value, RequestError> = match request.method.as_str() {
             METHOD_PROBE => self
                 .handle_probe()
@@ -740,7 +739,7 @@ impl ServerInner {
             METHOD_HELLO => {
                 let params = match parse_params::<HelloParams>(request.params) {
                     Ok(params) => params,
-                    Err(error) => return error_frame(id, error.code, &error.message),
+                    Err(error) => return error_frame(error.code, &error.message),
                 };
                 self.handle_hello(conn_id, params)
                     .map(|reply| serde_json::to_value(reply).expect("hello reply serializes"))
@@ -748,7 +747,7 @@ impl ServerInner {
             METHOD_WORK => {
                 let params = match parse_params::<WorkParams>(request.params) {
                     Ok(params) => params,
-                    Err(error) => return error_frame(id, error.code, &error.message),
+                    Err(error) => return error_frame(error.code, &error.message),
                 };
                 self.handle_work(conn_id, params)
                     .map(|reply| serde_json::to_value(reply).expect("work reply serializes"))
@@ -756,7 +755,7 @@ impl ServerInner {
             METHOD_SUBMIT => {
                 let params = match parse_params::<SubmitParams>(request.params) {
                     Ok(params) => params,
-                    Err(error) => return error_frame(id, error.code, &error.message),
+                    Err(error) => return error_frame(error.code, &error.message),
                 };
                 self.handle_submit(conn_id, params)
                     .map(|reply| serde_json::to_value(reply).expect("submit reply serializes"))
@@ -766,8 +765,8 @@ impl ServerInner {
             ))),
         };
         match result {
-            Ok(result) => success_frame(id, &result),
-            Err(error) => error_frame(id, error.code, &error.message),
+            Ok(result) => success_frame(&result),
+            Err(error) => error_frame(error.code, &error.message),
         }
     }
 
@@ -1048,11 +1047,9 @@ fn handle_connection(inner: Arc<ServerInner>, conn_id: u64, stream: TcpStream) {
         }
         let response = match parse_request(line.trim_end()) {
             Ok(request) => inner.handle_request(conn_id, request),
-            Err(EnvelopeError::InvalidJson(message)) => {
-                error_frame(Value::Null, ERROR_INVALID_JSON, &message)
-            }
-            Err(EnvelopeError::InvalidRequest { id, message }) => {
-                error_frame(id, ERROR_INVALID_REQUEST, &message)
+            Err(EnvelopeError::InvalidJson(message)) => error_frame(ERROR_INVALID_JSON, &message),
+            Err(EnvelopeError::InvalidRequest { message }) => {
+                error_frame(ERROR_INVALID_REQUEST, &message)
             }
         };
         let mut output = match serde_json::to_string(&response) {

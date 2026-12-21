@@ -16,12 +16,12 @@ The protocol name and version are exchanged in the handshake. A peer accepts onl
 Envelope:
 
 ```json
-{"id": 1, "method": "handshake", "params": {}}
-{"id": 1, "result": {}}
-{"id": 1, "error": {"code": "invalid_request", "message": "..."}}
+{"method": "handshake", "params": {}}
+{"result": {}}
+{"error": {"code": "invalid_request", "message": "..."}}
 ```
 
-`id` is a positive integer unique within the process and increases by one per request. Responses carry the request's `id`. Exactly one of `result` and `error` is present. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `not_configured`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
+Every request carries `method` and `params`. Responses contain exactly one of `result` and `error`. Since one connection serves one request at a time in order, responses carry no request identifier. Error codes are `invalid_json`, `invalid_request`, `unsupported_protocol`, `unsupported_version`, `handshake_required`, `duplicate_handshake`, `not_configured`, `invalid_state`, `invalid_theta`, `engine_error`, and `internal_error`.
 
 ### `handshake`
 
@@ -150,7 +150,7 @@ The client applies `cells` directly to its own board, clears full lines, adds ga
 
 ### Engine process behaviour
 
-The process reads stdin until EOF, answers one frame per line, flushes every response, and exits 0 on EOF. A malformed JSON line receives an `invalid_json` error with `id: null` and does not terminate the process. A request with a wrong `id` type or missing required fields receives `invalid_request`. Engine exceptions are caught per request and returned as `internal_error` while the process stays alive. On stdout EOF the process exits.
+The process reads stdin until EOF, answers one frame per line, flushes every response, and exits 0 on EOF. A malformed JSON line receives an `invalid_json` error frame and does not terminate the process. A request with missing required fields receives `invalid_request`. Engine exceptions are caught per request and returned as `internal_error` while the process stays alive. On stdout EOF the process exits.
 
 ## Connect protocol (`haipa-connect` v1)
 

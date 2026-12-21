@@ -91,11 +91,9 @@ impl RawClient {
         serde_json::from_str(response.trim_end()).expect("host sent invalid JSON")
     }
 
-    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
-        let frame = json!({"id": id, "method": method, "params": params});
-        let response = self.raw(&frame.to_string());
-        assert_eq!(response["id"], json!(id));
-        response
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let frame = json!({"method": method, "params": params});
+        self.raw(&frame.to_string())
     }
 }
 
@@ -162,12 +160,10 @@ fn wait_for(mut condition: impl FnMut() -> bool, message: &str) {
     panic!("{message}");
 }
 
-fn wait_work(raw: &mut RawClient, id: u64, count: usize) -> Value {
+fn wait_work(raw: &mut RawClient, count: usize) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut next_id = id;
     loop {
-        let response = raw.request(next_id, "work", json!({"count": count}));
-        next_id += 1;
+        let response = raw.request("work", json!({"count": count}));
         assert!(response.get("error").is_none(), "work error: {response}");
         if !response["result"]["jobs"].as_array().unwrap().is_empty() {
             return response;
@@ -341,22 +337,20 @@ fn raw_protocol_requeue_and_stop_probe() {
         .chars()
         .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
     let mut raw = RawClient::connect(server.addr());
-    let probe = raw.request(1, "probe", json!({}));
+    let probe = raw.request("probe", json!({}));
     assert_eq!(probe["result"]["version"], 1);
     assert_eq!(probe["result"]["platform"], "toj");
     assert_eq!(probe["result"]["fingerprint"], fingerprint);
     assert_eq!(probe["result"]["stopped"], false);
-    let work_before_hello = raw.request(90, "work", json!({"count": 1}));
+    let work_before_hello = raw.request("work", json!({"count": 1}));
     assert_eq!(work_before_hello["error"]["code"], "handshake_required");
     let submit_before_hello = raw.request(
-        91,
         "submit",
         json!({"outcome": {"id": 1, "local": false, "result": null, "error": null}}),
     );
     assert_eq!(submit_before_hello["error"]["code"], "handshake_required");
 
     let wrong_version = raw.request(
-        2,
         "hello",
         json!({"version": 2, "workers": 1, "platform": "toj", "fingerprint": fingerprint}),
     );
@@ -367,7 +361,6 @@ fn raw_protocol_requeue_and_stop_probe() {
         "{message}"
     );
     let zero_workers = raw.request(
-        3,
         "hello",
         json!({"version": 1, "workers": 0, "platform": "toj", "fingerprint": fingerprint}),
     );
@@ -377,7 +370,6 @@ fn raw_protocol_requeue_and_stop_probe() {
         .unwrap()
         .contains("workers"));
     let wrong_platform = raw.request(
-        4,
         "hello",
         json!({"version": 1, "workers": 1, "platform": "botris", "fingerprint": fingerprint}),
     );
@@ -387,7 +379,6 @@ fn raw_protocol_requeue_and_stop_probe() {
         .unwrap()
         .contains("platform"));
     let wrong_fingerprint = raw.request(
-        5,
         "hello",
         json!({"version": 1, "workers": 1, "platform": "toj", "fingerprint": "0000000000000000"}),
     );
@@ -399,7 +390,6 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(server.stats().clients, 0);
 
     let hello = raw.request(
-        6,
         "hello",
         json!({"version": 1, "workers": 1, "platform": "toj", "fingerprint": fingerprint}),
     );
@@ -415,17 +405,16 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(stats.client_list[0].workers, 1);
 
     let malformed = raw.raw("{not json");
-    assert_eq!(malformed["id"], Value::Null);
     assert_eq!(malformed["error"]["code"], "invalid_json");
-    let zero_count = raw.request(7, "work", json!({"count": 0}));
+    let zero_count = raw.request("work", json!({"count": 0}));
     assert_eq!(zero_count["error"]["code"], "invalid_request");
     assert!(zero_count["error"]["message"]
         .as_str()
         .unwrap()
         .contains("count"));
-    let big_count = raw.request(8, "work", json!({"count": MAX_RESERVE + 1}));
+    let big_count = raw.request("work", json!({"count": MAX_RESERVE + 1}));
     assert_eq!(big_count["error"]["code"], "invalid_request");
-    let empty_work = raw.request(9, "work", json!({"count": 1}));
+    let empty_work = raw.request("work", json!({"count": 1}));
     assert_eq!(
         empty_work["result"],
         json!({"stop": false, "wait": true, "jobs": []})
@@ -442,7 +431,7 @@ fn raw_protocol_requeue_and_stop_probe() {
     let batch = thread::spawn(move || {
         server_clone.run_batch(batch_jobs, None, None, Arc::new(AtomicBool::new(false)))
     });
-    let reply = wait_work(&mut raw, 10, 1);
+    let reply = wait_work(&mut raw, 1);
     assert_eq!(reply["result"]["stop"], false);
     assert_eq!(reply["result"]["wait"], false);
     let job = &reply["result"]["jobs"][0];
@@ -456,7 +445,6 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(job["options"]["maxdepth"], 6);
     assert!(recorder.contains("delegated match 1"));
     let error_submit = raw.request(
-        11,
         "submit",
         json!({"outcome": {"id": 1, "local": false, "result": null, "error": "probe failure"}}),
     );
@@ -466,7 +454,6 @@ fn raw_protocol_requeue_and_stop_probe() {
     assert_eq!(server.stats().completed, 1);
     assert!(recorder.contains("match 1 result from"));
     let duplicate = raw.request(
-        12,
         "submit",
         json!({"outcome": {"id": 1, "local": false, "result": null, "error": "late"}}),
     );
@@ -478,7 +465,7 @@ fn raw_protocol_requeue_and_stop_probe() {
     let batch = thread::spawn(move || {
         server_clone.run_batch(batch_jobs, None, None, Arc::new(AtomicBool::new(false)))
     });
-    let reply = wait_work(&mut raw, 13, 1);
+    let reply = wait_work(&mut raw, 1);
     assert_eq!(reply["result"]["jobs"][0]["id"], 2);
     drop(raw);
     wait_for(
@@ -531,7 +518,6 @@ fn raw_protocol_requeue_and_stop_probe() {
 
     let mut raw2 = RawClient::connect(server.addr());
     let hello2 = raw2.request(
-        1,
         "hello",
         json!({"version": 1, "workers": 1, "platform": "toj", "fingerprint": fingerprint}),
     );
@@ -544,7 +530,7 @@ fn raw_protocol_requeue_and_stop_probe() {
     });
     let mut stopped_seen = false;
     for _ in 0..100 {
-        let probe = raw2.request(100, "probe", json!({}));
+        let probe = raw2.request("probe", json!({}));
         if probe["result"]["stopped"] == true {
             stopped_seen = true;
             assert_eq!(probe["result"]["version"], 1);
@@ -555,7 +541,7 @@ fn raw_protocol_requeue_and_stop_probe() {
         thread::sleep(Duration::from_millis(5));
     }
     assert!(stopped_seen, "probe did not report stopped");
-    let work_stop = raw2.request(101, "work", json!({"count": 1}));
+    let work_stop = raw2.request("work", json!({"count": 1}));
     assert_eq!(
         work_stop["result"],
         json!({"stop": true, "wait": false, "jobs": []})
@@ -693,13 +679,16 @@ fn remote_dispatch_uses_secondary_engine_and_budget() {
     let directory = tempfile::tempdir().unwrap();
     let first = directory.path().join("engine_a");
     let second = directory.path().join("engine_b");
-    std::fs::copy(&engine, &first).unwrap();
-    std::fs::copy(&engine, &second).unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = std::fs::canonicalize(&engine).unwrap();
+        std::os::unix::fs::symlink(&target, &first).unwrap();
+        std::os::unix::fs::symlink(&target, &second).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::copy(&engine, &first).unwrap();
+        std::fs::copy(&engine, &second).unwrap();
     }
     let engines = EngineBinaries::pair(first.clone(), second.clone());
     let (recorder, reporter) = reporter_pair();
@@ -801,7 +790,6 @@ fn helper_rejects_fingerprint_mismatch() {
         let request: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(request["method"], "probe");
         let response = json!({
-            "id": request["id"],
             "result": {"version": 1, "platform": "toj", "fingerprint": "0000000000000000", "stopped": false}
         });
         writer
