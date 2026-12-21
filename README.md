@@ -1,12 +1,12 @@
 # haipa-craft
 
-Standalone tuning, comparison, distribution and TUI tools for haipa Tetris engines. Game rules and match simulation live in this Rust crate; the move search and evaluation stay in the sibling [haipa](../haipa) C++ engine, exposed through the compiled `haipa_engine` stdio JSON service.
+Standalone tuning, comparison, distribution and TUI tools for haipa Tetris engines. Game rules and match simulation live in this Rust crate; the move search and evaluation stay in the separate `haipa` C++ project (not included in this repository), exposed through a compiled `haipa_engine` stdio JSON service.
 
-The project replaces haipa's former Go tuner, compare, connect and dashboard tooling. `haipa join` and the live botris client remain in haipa; `haipa tune|compare|connect|tui` forward to this binary when `haipa-craft` is on `PATH` or `HAIPA_CRAFT` is set.
+This crate replaces the former Go tuning, comparison, distribution and dashboard tooling from the `haipa` project. When used alongside that project, `haipa tune|compare|connect|tui` forward to this binary when `haipa-craft` is on `PATH` or `HAIPA_CRAFT` is set, while `haipa join` and the live botris client remain in `haipa`. Building `haipa-craft` does not require the `haipa` repository, but running matches requires a compatible `haipa_engine` binary.
 
 ## Features
 
-- **Rust-owned rules and match simulation** for `toj`, `botris` and `io`: boards, 7-bag piece streams, C++-compatible `mt19937_64`/garbage RNGs, attack tables, combo/b2b, perfect clears, garbage queues and top-out, validated move-for-move against the pre-port C++ `MatchSim`.
+- **Rust-owned rules and match simulation** for `toj`, `botris` and `io`: boards, 7-bag piece streams, `mt19937_64`/garbage RNGs compatible with the original C++ implementation, attack tables, combo/b2b, perfect clears, garbage queues and top-out, validated move-for-move against the original C++ match simulation in the `haipa` project.
 - **Stdio engine protocol** with handshake and versioning: `haipa-craft` spawns one `haipa_engine` process per match seat, configures it, and requests moves as JSON lines (`handshake`, `configure`, `move`). See [PROTOCOL.md](PROTOCOL.md).
 - **CMA-ES tuner** with an anchor pool, per-match atomic checkpoints and resume, seeded balanced seats, candidate/anchor tables, null ceiling, rank reliability metrics and anchor output.
 - **Theta comparison** with duel + seat self-match on shared seed pairs, seat-adjusted z, pooled multi-seed output and an adoption bar; each player can use its own engine binary and search budget.
@@ -15,24 +15,28 @@ The project replaces haipa's former Go tuner, compare, connect and dashboard too
 
 ## Build and run
 
-Build the engine service in the haipa checkout first:
+`haipa-craft` does not include an engine binary. Running tuning, comparison, connect helpers or TUI match operations requires a `haipa_engine` executable implementing the `haipa-engine` v1 protocol (see [PROTOCOL.md](PROTOCOL.md)). The reference engine is built from the separate `haipa` C++ repository, which is not included here. If you have that checkout as a sibling directory `../haipa`:
 
 ```sh
+cd ../haipa
 cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --target haipa_engine
+cd ../haipa-tune
 ```
 
-Then build and run haipa-craft from this repository:
+Then build and run haipa-craft from this repository (replace `/path/to/haipa_engine` with your engine binary; for the sibling checkout above that is `../haipa/build/haipa_engine`):
 
 ```sh
 cargo build --release
-mkdir -p engines && cp ../haipa/build/haipa_engine engines/haipa_engine   # drop engine binaries here
-./target/release/haipa-craft                                             # TUI dashboard
-./target/release/haipa-craft tune --engine ../haipa/build/haipa_engine --platform toj
-./target/release/haipa-craft compare defaults defaults 128 1 --engine ../haipa/build/haipa_engine --budget 200
+mkdir -p engines && cp /path/to/haipa_engine engines/haipa_engine   # drop engine binaries here
+./target/release/haipa-craft                                        # TUI dashboard
+./target/release/haipa-craft tune --engine /path/to/haipa_engine --platform toj
+./target/release/haipa-craft compare defaults defaults 128 1 --engine /path/to/haipa_engine --budget 200
 ./target/release/haipa-craft compare defaults defaults 128 1 --engine-first engines/a --engine-second engines/b --budget-first 200 --budget-second 100   # engines/a and engines/b are engine binaries/variants you provide
-./target/release/haipa-craft connect 127.0.0.1:4321 --workers 8 --engine ../haipa/build/haipa_engine
+./target/release/haipa-craft connect 127.0.0.1:4321 --workers 8 --engine /path/to/haipa_engine
 ```
+
+Without an engine binary, the build still succeeds, the TUI dashboard opens (but cannot start an operation until a binary is available), and engine-gated tests are skipped.
 
 For your own shell you can instead run `export HAIPA_ENGINE=/path/to/haipa_engine` once and omit `--engine` from CLI commands.
 
@@ -50,7 +54,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Engine-gated tests use `HAIPA_ENGINE` or `../haipa/build/haipa_engine`; when neither exists they print a skip message and pass, so the suite runs standalone.
+Engine-gated tests find the engine via `HAIPA_ENGINE`, or via `../haipa/build/haipa_engine` when the separate `haipa` checkout sits next to this repository. When neither exists they print a skip message and pass, so the suite runs standalone without an engine.
 
 ## Documentation
 
