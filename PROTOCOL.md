@@ -53,7 +53,7 @@ Response data:
 }
 ```
 
-`platforms` always contains `toj`, `botris`, and `io` in that order. `default_theta` is the platform's production theta and determines `theta_dim`. `visible_height` is the number of rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits how much of the supplied queue the engine looks ahead through; it is `5` for `io` and `null` for `toj` and `botris`, where the engine uses the full queue length.
+`platforms` always contains `toj`, `botris`, and `io` in that order. `default_theta` is the platform's production theta and determines `theta_dim`. In the shipped engine `theta_dim` is `247` for `toj`, `156` for `botris`, and `193` for `io`; clients must read the dimension from the handshake per platform and engine binary rather than hard-code it. `visible_height` is the number of rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits how much of the supplied queue the engine looks ahead through; it is `5` for `io` and `null` for `toj` and `botris`, where the engine uses the full queue length.
 
 The handshake must be the first request. A successful handshake can happen only once per process. Every other command before a successful handshake returns `handshake_required`.
 
@@ -66,14 +66,14 @@ Request data:
 ```json
 {
   "platform": "toj",
-  "theta": [247 finite doubles],
+  "theta": [theta_dim finite doubles],
   "options": {
     "budget": 100
   }
 }
 ```
 
-`theta.len()` must equal the platform's `theta_dim` and every value must be finite. `options.budget` must be in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults. Response data:
+`theta.len()` must equal `theta_dim` reported for the configured platform by this engine and every value must be finite. `options.budget` must be in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults. Response data:
 
 ```json
 {}
