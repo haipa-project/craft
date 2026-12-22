@@ -114,9 +114,7 @@ impl Board {
             }
             write_y += 1;
         }
-        for y in write_y..BOARD_HEIGHT {
-            self.cells[y] = [CELL_EMPTY; BOARD_WIDTH];
-        }
+        self.cells[write_y..].fill([CELL_EMPTY; BOARD_WIDTH]);
         cleared
     }
 
@@ -147,9 +145,7 @@ impl Board {
         }
         let mut garbage = [CELL_GARBAGE; BOARD_WIDTH];
         garbage[hole] = CELL_EMPTY;
-        for y in 0..lines {
-            self.cells[y] = garbage;
-        }
+        self.cells[..lines].fill(garbage);
         true
     }
 }
@@ -162,12 +158,9 @@ mod tests {
     #[test]
     fn place_and_clear_lines() {
         let mut board = Board::new();
-        for y in 0..4 {
-            for x in 0..BOARD_WIDTH {
-                if x != 9 {
-                    board.cells[y][x] = Piece::O.code();
-                }
-            }
+        for row in &mut board.cells[..4] {
+            row.fill(Piece::O.code());
+            row[9] = CELL_EMPTY;
         }
         let cells = [[9, 0], [9, 1], [9, 2], [9, 3]];
         let cleared = board.place_cells(Piece::I, &cells).unwrap();

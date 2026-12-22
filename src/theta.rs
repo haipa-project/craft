@@ -22,8 +22,10 @@ pub fn read_theta(path: &Path) -> Result<Vec<f64>> {
         );
     }
     let values = data
-        .chunks_exact(8)
-        .map(|chunk| f64::from_le_bytes(chunk.try_into().expect("eight-byte chunk")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
     Ok(values)
 }

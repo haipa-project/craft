@@ -434,13 +434,17 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                     counters.local_pieces.fetch_add(pieces, Ordering::Relaxed);
                 }
                 counters.completed.fetch_add(1, Ordering::Relaxed);
-                let remaining = counters
-                    .running
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                        Some(value.saturating_sub(1))
-                    })
-                    .map(|previous| previous.saturating_sub(1))
-                    .unwrap_or(0);
+                let remaining = loop {
+                    let previous = counters.running.load(Ordering::Relaxed);
+                    let next = previous.saturating_sub(1);
+                    if counters
+                        .running
+                        .compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        break next;
+                    }
+                };
                 let elapsed = start.elapsed();
                 let elapsed_ms = elapsed.as_millis() as u64;
                 let done = counters.completed.load(Ordering::Relaxed);

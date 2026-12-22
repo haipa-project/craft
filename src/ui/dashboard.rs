@@ -1285,16 +1285,16 @@ impl Dashboard {
                     self.status = None;
                 }
             }
-            FieldKind::Engine => {
+            FieldKind::Engine
                 if cycle_engine_field_with(
                     &mut self.config,
                     self.page,
                     field.id,
                     true,
                     self.cli_engine.as_deref(),
-                ) {
-                    self.status = None;
-                }
+                ) =>
+            {
+                self.status = None;
             }
             _ => {}
         }

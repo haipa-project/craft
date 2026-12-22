@@ -603,7 +603,7 @@ fn run_session(
     let capacity = per_worker_capacity(reserve, config.workers);
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let mut worker_handles = Vec::new();
-    for (stream, engine) in connections.into_iter().zip(engines.into_iter()) {
+    for (stream, engine) in connections.into_iter().zip(engines) {
         let handle = match stream.try_clone() {
             Ok(handle) => handle,
             Err(error) => {
