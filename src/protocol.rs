@@ -135,21 +135,13 @@ pub struct MoveParams {
 
 impl MoveParams {
     pub fn validate(&self) -> Result<(), String> {
-        if self.board.len() != BOARD_HEIGHT {
-            return Err(format!(
-                "board needs {} rows, got {}",
-                BOARD_HEIGHT,
-                self.board.len()
-            ));
-        }
         if self.position[0] < 0
             || self.position[0] >= BOARD_WIDTH as i32
-            || self.position[1] < 0
-            || self.position[1] >= BOARD_HEIGHT as i32
+            || !(0..=i8::MAX as i32).contains(&self.position[1])
         {
             return Err(format!(
-                "position must be within the {}x{} board",
-                BOARD_WIDTH, BOARD_HEIGHT
+                "position must be within width {} and a non-negative coordinate",
+                BOARD_WIDTH
             ));
         }
         if self.rotation > 3 {
@@ -298,11 +290,17 @@ mod tests {
         .validate()
         .is_err());
         assert!(MoveParams {
-            board: vec![0; BOARD_HEIGHT - 1],
+            board: vec![0; 24],
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_ok());
+        assert!(MoveParams {
+            board: vec![0; 48],
             ..valid_move
         }
         .validate()
-        .is_err());
+        .is_ok());
     }
 
     #[test]

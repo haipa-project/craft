@@ -72,6 +72,14 @@ fn move_requires_configure_on_connection() {
         })
         .expect("configure seat");
     assert!(client.move_piece(&move_params).unwrap().is_some());
+    for rows in [1, 24, 48] {
+        let mut short = move_params.clone();
+        short.board = vec![0; rows];
+        assert!(
+            client.move_piece(&short).unwrap().is_some(),
+            "board with {rows} rows must be accepted"
+        );
+    }
 }
 
 #[test]

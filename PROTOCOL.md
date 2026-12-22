@@ -114,7 +114,7 @@ Request data:
 
 ```json
 {
-  "board": [40 row masks, row 0 bottom],
+  "board": [row masks, row 0 bottom],
   "current": "T",
   "position": [3, 20],
   "rotation": 0,
@@ -125,9 +125,9 @@ Request data:
 }
 ```
 
-Coordinates: board width is 10 and height is 40 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. The engine evaluates the bottom 24 rows (rows 0..23); rows 24..39 are accepted and ignored by the engine. Piece names are one of `T Z S J L O I`. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
+Coordinates: board width is 10. `board` is an array of row masks from row 0 upward; `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`, and bits 10 and above are zero. The engine evaluates the bottom 24 rows: rows above row 23 are ignored, and rows missing above the end of the array are treated as empty. Board height may differ between real games and simulated games. Piece names are one of `T Z S J L O I`. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
 
-`position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=board_width-1` and `position[1]` in `0..=39`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
+`position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=9` and `position[1]` in `0..=127`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
 
 `start_y` is a JSON integer in `2..=22`, using the same bottom-left absolute coordinate convention: it is the y coordinate of a fresh piece before the bot starts moving for this move and may change from move to move. It is reserved for real-game clients and is currently accepted but ignored by the engine. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`) on every move.
 
@@ -169,7 +169,7 @@ Response data:
 
 `hold` is true when the engine swaps the current piece into hold before placing. `piece` is the piece actually placed: `current` when `hold` is false; `queue[0]` when `hold` is true and `hold` was empty; or the old held piece when `hold` is true and `hold` was occupied.
 
-`cells` is the authoritative placement: four `[x, y]` occupied cell coordinates in absolute board coordinates (the same convention as `position`), sorted by `y` then `x`; the cells form the tetromino named by `piece`, have `x` in 0..=9 and `y >= 0`, are non-overlapping, and do not collide with occupied cells on the supplied board. On `botris` and `io`, top-edge placements may include cells with `y >= 24` (above the engine's 24-row evaluation field); clients must validate the piece shape and cells with `y >= 0` and `x` in range, place cells with `y < board_height` (40), and ignore cells with `y >= 40`. On `toj`, any placement with a cell at or above `topout_height` (20) tops out before placement: the seat dies without placing the piece or incrementing its move count.
+`cells` is the authoritative placement: four `[x, y]` occupied cell coordinates in absolute board coordinates (the same convention as `position`), sorted by `y` then `x`; the cells form the tetromino named by `piece`, have `x` in 0..=9 and `y >= 0`, are non-overlapping, and do not collide with occupied cells on the supplied board. On `botris` and `io`, top-edge placements may include cells with `y >= 24` (above the engine's 24-row evaluation field); clients must validate the piece shape and cells with `y >= 0` and `x` in range, place cells inside their board, and ignore cells at or above their board height. On `toj`, any placement with a cell at or above `topout_height` (20) tops out before placement: the seat dies without placing the piece or incrementing its move count.
 
 `spin` is `none`, `mini`, or `full`: `toj` uses T-spin classification, `io` uses the io platform's spin classification, and `botris` reports `full` for an all-spin landing and `none` otherwise.
 
