@@ -80,6 +80,14 @@ fn move_requires_configure_on_connection() {
             "board with {rows} rows must be accepted"
         );
     }
+    for start_y in [0, 1, 22] {
+        let mut params = move_params.clone();
+        params.start_y = start_y;
+        assert!(
+            client.move_piece(&params).unwrap().is_some(),
+            "start_y {start_y} must be accepted"
+        );
+    }
 }
 
 #[test]

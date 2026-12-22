@@ -77,14 +77,16 @@ pub struct ConfigureParams {
 impl ConfigureParams {
     pub fn validate(&self) -> Result<(), String> {
         self.options.validate()?;
-        validate_board_y("spawn_height", self.spawn_height)?;
+        validate_board_y("spawn_height", self.spawn_height, 2)?;
         Ok(())
     }
 }
 
-fn validate_board_y(name: &str, value: usize) -> Result<(), String> {
-    if !(2..=MAX_SPAWN_Y).contains(&value) {
-        return Err(format!("{name} must be between 2 and {MAX_SPAWN_Y}"));
+fn validate_board_y(name: &str, value: usize, minimum: usize) -> Result<(), String> {
+    if !(minimum..=MAX_SPAWN_Y).contains(&value) {
+        return Err(format!(
+            "{name} must be between {minimum} and {MAX_SPAWN_Y}"
+        ));
     }
     Ok(())
 }
@@ -147,7 +149,7 @@ impl MoveParams {
         if self.rotation > 3 {
             return Err("rotation must be between 0 and 3".to_string());
         }
-        validate_board_y("start_y", self.start_y)?;
+        validate_board_y("start_y", self.start_y, 0)?;
         Ok(())
     }
 }
@@ -283,6 +285,14 @@ mod tests {
         }
         .validate()
         .is_err());
+        for start_y in [0, 1, MAX_SPAWN_Y] {
+            assert!(MoveParams {
+                start_y,
+                ..valid_move.clone()
+            }
+            .validate()
+            .is_ok());
+        }
         assert!(MoveParams {
             start_y: MAX_SPAWN_Y + 1,
             ..valid_move.clone()
