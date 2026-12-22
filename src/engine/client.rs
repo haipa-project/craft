@@ -156,19 +156,13 @@ impl EngineClient {
     pub fn configure(&mut self, params: &ConfigureParams) -> Result<()> {
         let info = self.platform_info(params.platform)?;
         validate_theta(&params.theta, info.theta_dim)?;
-        params.options.validate().map_err(anyhow::Error::msg)?;
+        params.validate().map_err(anyhow::Error::msg)?;
         let _: ConfigureResult = self.call(COMMAND_CONFIGURE, params)?;
         Ok(())
     }
 
     pub fn move_piece(&mut self, params: &MoveParams) -> Result<Option<Move>> {
-        if params.board.len() != crate::protocol::BOARD_HEIGHT {
-            bail!(
-                "board needs {} rows, got {}",
-                crate::protocol::BOARD_HEIGHT,
-                params.board.len()
-            );
-        }
+        params.validate().map_err(anyhow::Error::msg)?;
         let result: MoveResult = self.call(COMMAND_MOVE, params)?;
         Ok(result.movement)
     }
@@ -253,7 +247,7 @@ mod tests {
     #[test]
     fn handshake_errors_report_binary_path_and_engine_error_code() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 1, received 2\"}}'",
+            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 2, received 1\"}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");

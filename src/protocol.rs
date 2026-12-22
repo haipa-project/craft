@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::{Piece, Spin};
 
 pub const PROTOCOL_NAME: &str = "haipa-engine";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 24;
 
@@ -79,7 +79,25 @@ impl SeatOptions {
 pub struct ConfigureParams {
     pub platform: Platform,
     pub theta: Vec<f64>,
+    pub spawn_height: usize,
+    pub start_y: usize,
     pub options: SeatOptions,
+}
+
+impl ConfigureParams {
+    pub fn validate(&self) -> Result<(), String> {
+        self.options.validate()?;
+        validate_board_y("spawn_height", self.spawn_height)?;
+        validate_board_y("start_y", self.start_y)?;
+        Ok(())
+    }
+}
+
+fn validate_board_y(name: &str, value: usize) -> Result<(), String> {
+    if !(2..=BOARD_HEIGHT - 2).contains(&value) {
+        return Err(format!("{name} must be between 2 and {}", BOARD_HEIGHT - 2));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,9 +136,37 @@ pub struct IoMoveState {
 pub struct MoveParams {
     pub board: Vec<u16>,
     pub current: Piece,
+    pub position: [i32; 2],
+    pub rotation: u8,
     pub queue: Vec<Piece>,
     pub hold: Option<Piece>,
     pub state: Value,
+}
+
+impl MoveParams {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.board.len() != BOARD_HEIGHT {
+            return Err(format!(
+                "board needs {} rows, got {}",
+                BOARD_HEIGHT,
+                self.board.len()
+            ));
+        }
+        if self.position[0] < 0
+            || self.position[0] >= BOARD_WIDTH as i32
+            || self.position[1] < 0
+            || self.position[1] >= BOARD_HEIGHT as i32
+        {
+            return Err(format!(
+                "position must be within the {}x{} board",
+                BOARD_WIDTH, BOARD_HEIGHT
+            ));
+        }
+        if self.rotation > 3 {
+            return Err("rotation must be between 0 and 3".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,15 +220,91 @@ mod tests {
         let params = ConfigureParams {
             platform: Platform::Toj,
             theta: vec![1.0, 2.0],
+            spawn_height: 20,
+            start_y: 20,
             options: SeatOptions { budget: 100 },
         };
         let value = serde_json::to_value(&params).unwrap();
         assert_eq!(value["platform"], "toj");
         assert_eq!(value["theta"], serde_json::json!([1.0, 2.0]));
+        assert_eq!(value["spawn_height"], 20);
+        assert_eq!(value["start_y"], 20);
         assert_eq!(value["options"], serde_json::json!({"budget": 100}));
         assert!(value.get("session").is_none());
         let decoded: ConfigureParams = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, params);
+    }
+
+    #[test]
+    fn move_params_serialize_position_and_rotation() {
+        let params = MoveParams {
+            board: vec![0; BOARD_HEIGHT],
+            current: Piece::T,
+            position: [3, 20],
+            rotation: 1,
+            queue: vec![Piece::I],
+            hold: Some(Piece::L),
+            state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
+        };
+        let value = serde_json::to_value(&params).unwrap();
+        assert_eq!(value["current"], "T");
+        assert_eq!(value["position"], serde_json::json!([3, 20]));
+        assert_eq!(value["rotation"], 1);
+        let decoded: MoveParams = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, params);
+    }
+
+    #[test]
+    fn configure_and_move_validation() {
+        let valid_configure = ConfigureParams {
+            platform: Platform::Toj,
+            theta: vec![],
+            spawn_height: 20,
+            start_y: 20,
+            options: SeatOptions { budget: 100 },
+        };
+        assert!(valid_configure.validate().is_ok());
+        assert!(ConfigureParams {
+            spawn_height: 1,
+            ..valid_configure.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(ConfigureParams {
+            start_y: BOARD_HEIGHT - 1,
+            ..valid_configure
+        }
+        .validate()
+        .is_err());
+
+        let valid_move = MoveParams {
+            board: vec![0; BOARD_HEIGHT],
+            current: Piece::T,
+            position: [3, 20],
+            rotation: 0,
+            queue: vec![Piece::I],
+            hold: None,
+            state: Value::Null,
+        };
+        assert!(valid_move.validate().is_ok());
+        assert!(MoveParams {
+            position: [BOARD_WIDTH as i32, 0],
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            rotation: 4,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            board: vec![0; BOARD_HEIGHT - 1],
+            ..valid_move
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

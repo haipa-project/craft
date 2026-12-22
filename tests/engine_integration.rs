@@ -30,7 +30,7 @@ fn handshake_reports_all_platforms() {
     let client = EngineClient::spawn(&binary).expect("engine handshake");
     let handshake = client.handshake();
     assert_eq!(handshake.protocol, "haipa-engine");
-    assert_eq!(handshake.version, 1);
+    assert_eq!(handshake.version, 2);
     let toj = client.platform_info(Platform::Toj).unwrap();
     let botris = client.platform_info(Platform::Botris).unwrap();
     let io = client.platform_info(Platform::Io).unwrap();
@@ -55,6 +55,8 @@ fn move_requires_configure_on_connection() {
     let move_params = MoveParams {
         board: vec![0; 24],
         current: Piece::T,
+        position: [3, 20],
+        rotation: 0,
         queue: vec![Piece::I, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L],
         hold: None,
         state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
@@ -67,6 +69,8 @@ fn move_requires_configure_on_connection() {
         .configure(&ConfigureParams {
             platform: Platform::Toj,
             theta: info.default_theta.clone(),
+            spawn_height: 20,
+            start_y: 20,
             options: SeatOptions { budget: 10 },
         })
         .expect("configure seat");

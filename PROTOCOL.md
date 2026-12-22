@@ -4,15 +4,15 @@ This document defines every wire contract used by `haipa-craft`. Both protocols 
 
 ## Versioning
 
-Engine protocol: name `haipa-engine`, version `1`.
+Engine protocol: name `haipa-engine`, version `2`.
 
 Connect protocol: name `haipa-connect`, version `1`. The connect wire has no separate protocol-name field; only its numeric `version` field is exchanged.
 
 The engine handshake exchanges protocol name and version. In connect, `probe` responses and `hello` requests/responses carry the numeric version. A peer accepts only an exact name, where present, and version match. Adding optional request or response fields is backward compatible inside a version when the receiver treats them as optional. Removing a field, changing a field's meaning or type, changing limits, coordinate conventions, or ordering guarantees requires a version bump.
 
-Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message.
+Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message. This client and engine implement only `haipa-engine` version 2; version 1 handshakes are rejected with `unsupported_version`.
 
-## Engine protocol (`haipa-engine` v1)
+## Engine protocol (`haipa-engine` v2)
 
 `haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr.
 
@@ -25,7 +25,7 @@ Envelope:
 Request:
 
 ```json
-{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 1, "client": {"name": "haipa-craft", "version": "0.1.0"}}}
+{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 2, "client": {"name": "haipa-craft", "version": "0.1.0"}}}
 ```
 
 Success response:
@@ -47,7 +47,7 @@ Every request carries a string `command` and an object `data`. Responses contain
 Request data:
 
 ```json
-{"protocol": "haipa-engine", "version": 1, "client": {"name": "haipa-craft", "version": "0.1.0"}}
+{"protocol": "haipa-engine", "version": 2, "client": {"name": "haipa-craft", "version": "0.1.0"}}
 ```
 
 `version` must be a JSON integer.
@@ -57,7 +57,7 @@ Response data:
 ```json
 {
   "protocol": "haipa-engine",
-  "version": 1,
+  "version": 2,
   "engine": {"name": "haipa-engine", "version": "0.1.0"},
   "platforms": [
     {
@@ -92,6 +92,8 @@ Request data:
 {
   "platform": "toj",
   "theta": [theta_dim finite doubles],
+  "spawn_height": 20,
+  "start_y": 20,
   "options": {
     "budget": 100
   }
@@ -100,13 +102,15 @@ Request data:
 
 `theta.len()` must equal `theta_dim` reported for the configured platform by this engine and every value must be a finite JSON number. `options.budget` must be a JSON integer in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults.
 
+`spawn_height` and `start_y` are JSON integers in `2..=board_height-2`. They use the same bottom-left absolute coordinate convention as `move.position`: `spawn_height` is the y coordinate of a piece's bounding-box bottom-left corner when it spawns, and `start_y` is the y coordinate of a fresh piece when the bot starts moving after gravity has acted. New pieces spawn in rotation 0 with the horizontal position centered: `x = (board_width - piece_width) / 2` using integer division, where `piece_width` is the width of the piece's spawn shape. `haipa-craft` match simulation sends the platform spawn height for both fields (`20` on `toj`, `19` on `botris`, `21` on `io`). The engine uses `spawn_height` when spawning pieces during lookahead search and for spawn-line evaluation; `start_y` is reserved for real-game clients and is currently accepted but ignored by the engine.
+
 Response data:
 
 ```json
 {}
 ```
 
-`configure` validates and prepares an engine seat, applies theta and the search budget, and applies the platform's standard search configuration: `allow_180 = false` (180-degree rotations disabled) on `toj` and `botris`, and bag tracking enabled on `io` (tracking the platform's piece bag across moves).
+`configure` validates and prepares an engine seat, applies theta, the search budget, the spawn configuration, and the platform's standard search configuration: `allow_180 = false` (180-degree rotations disabled) on `toj` and `botris`, and bag tracking enabled on `io` (tracking the platform's piece bag across moves).
 
 ### `move`
 
@@ -116,6 +120,8 @@ Request data:
 {
   "board": [24 row masks, row 0 bottom],
   "current": "T",
+  "position": [3, 20],
+  "rotation": 0,
   "queue": ["I", "O", "S", "Z", "J"],
   "hold": "L",
   "state": {}
@@ -123,6 +129,8 @@ Request data:
 ```
 
 Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. Piece names are one of `T Z S J L O I`. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
+
+`position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=board_width-1` and `position[1]` in `0..=board_height-1`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
 
 `queue` lists upcoming pieces after `current` and must contain at least one piece. The engine looks ahead through the supplied queue, using `min(queue.len(), lookahead_cap)` entries when the platform has a cap and the full queue length otherwise. Match simulation supplies six queue pieces (five on `io`); because `toj` and `botris` have no lookahead cap, sending a longer queue deepens search and increases runtime.
 
@@ -162,7 +170,7 @@ Response data:
 
 `hold` is true when the engine swaps the current piece into hold before placing. `piece` is the piece actually placed: `current` when `hold` is false; `queue[0]` when `hold` is true and `hold` was empty; or the old held piece when `hold` is true and `hold` was occupied.
 
-`cells` is the authoritative placement: four `[x, y]` occupied cell coordinates in board coordinates, sorted by `y` then `x`; the cells form the tetromino named by `piece`, have `x` in 0..=9 and `y >= 0`, are non-overlapping, and do not collide with occupied cells on the supplied board. On `botris` and `io`, top-edge placements may include cells with `y >= 24` (above row 23); clients must validate the piece shape and cells with `y >= 0` and `x` in range, place only cells with `y < 24`, and ignore cells with `y >= 24`. On `toj`, any placement with a cell at or above `topout_height` (20) tops out before placement: the seat dies without placing the piece or incrementing its move count.
+`cells` is the authoritative placement: four `[x, y]` occupied cell coordinates in absolute board coordinates (the same convention as `position`), sorted by `y` then `x`; the cells form the tetromino named by `piece`, have `x` in 0..=9 and `y >= 0`, are non-overlapping, and do not collide with occupied cells on the supplied board. On `botris` and `io`, top-edge placements may include cells with `y >= 24` (above row 23); clients must validate the piece shape and cells with `y >= 0` and `x` in range, place only cells with `y < 24`, and ignore cells with `y >= 24`. On `toj`, any placement with a cell at or above `topout_height` (20) tops out before placement: the seat dies without placing the piece or incrementing its move count.
 
 `spin` is `none`, `mini`, or `full`: `toj` uses T-spin classification, `io` uses the io platform's spin classification, and `botris` reports `full` for an all-spin landing and `none` otherwise.
 

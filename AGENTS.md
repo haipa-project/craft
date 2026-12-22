@@ -4,14 +4,14 @@
 
 `haipa-craft` is standalone Rust tuning, comparison, distribution and TUI tooling for Tetris engines. It owns game rules and match simulation, the CMA-ES tuner, theta comparison, distributed connect host/helper/scan, and the Ratatui dashboard with a colored live-match board.
 
-The Tetris engine and its move search/eval are supplied separately as a compiled `haipa_engine` binary; `haipa-craft` speaks the newline-delimited JSON `haipa-engine` v1 protocol over its stdin/stdout. `PROTOCOL.md` is authoritative for both the engine and connect wire protocols.
+The Tetris engine and its move search/eval are supplied separately as a compiled `haipa_engine` binary; `haipa-craft` speaks the newline-delimited JSON `haipa-engine` v2 protocol over its stdin/stdout. `PROTOCOL.md` is authoritative for both the engine and connect wire protocols.
 
 ## Architecture
 
 ```
 src/platform.rs    toj | botris | io enum shared by everything
 src/theta.rs       little-endian f64 theta IO, defaults/zero/file resolution, atomic writes
-src/protocol.rs    haipa-engine v1 request/response types and validation
+src/protocol.rs    haipa-engine v2 request/response types and validation
 src/engine/        stdio engine process client, handshake/version check, configure/move calls, probe
 src/rules/         Rust-owned game rules and mechanics
   board.rs         10x24 colored board, placement, line clears, garbage rise

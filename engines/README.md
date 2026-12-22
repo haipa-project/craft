@@ -1,6 +1,6 @@
 # engines
 
-Place compiled `haipa_engine` binaries (or experimental variants) here. Each must implement the `haipa-engine` v1 stdio protocol described in [`../PROTOCOL.md`](../PROTOCOL.md).
+Place compiled `haipa_engine` binaries (or experimental variants) here. Each must implement the `haipa-engine` v2 stdio protocol described in [`../PROTOCOL.md`](../PROTOCOL.md).
 
 The TUI dashboard lists executable, non-hidden files in this directory in its engine selector, sorted by name, and remembers the selected filename in the TUI config.
 

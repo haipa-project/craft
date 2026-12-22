@@ -5,9 +5,9 @@ use anyhow::Context;
 use crate::engine::EngineClient;
 use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::platform::Platform;
-use crate::protocol::{ConfigureParams, MoveParams};
+use crate::protocol::{ConfigureParams, MoveParams, BOARD_WIDTH};
 use crate::rules::{
-    mixed_seed, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
+    mixed_seed, spawn_x, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
 };
 use crate::theta::validate_theta;
 
@@ -107,6 +107,8 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         let params = MoveParams {
             board: self.board.rows().to_vec(),
             current,
+            position: [spawn_x(current, BOARD_WIDTH), R::SPAWN_HEIGHT as i32],
+            rotation: 0,
             queue,
             hold: self.stream.hold,
             state: R::engine_state(&self.battle),
@@ -245,6 +247,8 @@ fn play_match<R: PlatformRules>(
         .configure(&ConfigureParams {
             platform: job.platform,
             theta: job.theta_first.clone(),
+            spawn_height: R::SPAWN_HEIGHT,
+            start_y: R::SPAWN_HEIGHT,
             options: first_options.clone(),
         })
         .with_context(|| format!("configuring first {} seat", job.platform))
@@ -253,6 +257,8 @@ fn play_match<R: PlatformRules>(
         .configure(&ConfigureParams {
             platform: job.platform,
             theta: job.theta_second.clone(),
+            spawn_height: R::SPAWN_HEIGHT,
+            start_y: R::SPAWN_HEIGHT,
             options: second_options.clone(),
         })
         .with_context(|| format!("configuring second {} seat", job.platform))

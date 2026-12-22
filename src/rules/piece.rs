@@ -103,6 +103,16 @@ pub fn piece_cells(piece: Piece) -> &'static [(u8, u8)] {
     }
 }
 
+pub fn spawn_x(piece: Piece, board_width: usize) -> i32 {
+    let width = piece_cells(piece)
+        .iter()
+        .map(|cell| cell.0)
+        .max()
+        .unwrap_or(0) as usize
+        + 1;
+    (board_width.saturating_sub(width) / 2) as i32
+}
+
 fn normalize_shape(mut cells: [(i64, i64); 4]) -> [(i64, i64); 4] {
     let min_x = cells.iter().map(|cell| cell.0).min().unwrap_or(0);
     let min_y = cells.iter().map(|cell| cell.1).min().unwrap_or(0);
@@ -167,6 +177,14 @@ mod tests {
                 cells = cells.map(|[x, y]| [-y, x]);
             }
         }
+    }
+
+    #[test]
+    fn spawn_x_centers_spawn_shapes() {
+        for piece in [Piece::T, Piece::Z, Piece::S, Piece::J, Piece::L, Piece::I] {
+            assert_eq!(spawn_x(piece, 10), 3, "{piece:?}");
+        }
+        assert_eq!(spawn_x(Piece::O, 10), 4);
     }
 
     #[test]

@@ -264,6 +264,7 @@ impl PlatformRules for BotrisRules {
     const TOPOUT_HEIGHT: Option<usize> = None;
     const LOOKAHEAD_CAP: Option<usize> = None;
     const DELIVER_IMMEDIATELY: bool = false;
+    const SPAWN_HEIGHT: usize = 19;
 
     fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7] {
         rng_make_bag(rng)

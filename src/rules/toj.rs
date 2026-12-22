@@ -158,6 +158,7 @@ impl PlatformRules for TojRules {
     const TOPOUT_HEIGHT: Option<usize> = Some(TOPOUT_HEIGHT);
     const LOOKAHEAD_CAP: Option<usize> = None;
     const DELIVER_IMMEDIATELY: bool = false;
+    const SPAWN_HEIGHT: usize = 20;
 
     fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7] {
         rng_make_bag(rng)

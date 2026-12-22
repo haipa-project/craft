@@ -8,7 +8,7 @@ pub mod toj;
 pub use board::{Board, Cell, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE, VISIBLE_HEIGHT};
 pub use botris::{BotrisAttack, BotrisBattle, BotrisGarbage, BotrisGarbageQueue, BotrisRules};
 pub use io::{IoAttack, IoBattle, IoConfig, IoGarbage, IoGarbageQueue, IoRules, Season};
-pub use piece::{piece_cells, piece_shape_valid, Piece, Spin};
+pub use piece::{piece_cells, piece_shape_valid, spawn_x, Piece, Spin};
 pub use rng::{make_bag, mixed_seed, shuffle, uniform_below, uniform_unit, Mt19937_64};
 pub use toj::{TojBattle, TojRules};
 
@@ -31,6 +31,7 @@ pub trait PlatformRules {
     const TOPOUT_HEIGHT: Option<usize>;
     const LOOKAHEAD_CAP: Option<usize>;
     const DELIVER_IMMEDIATELY: bool;
+    const SPAWN_HEIGHT: usize;
 
     fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7];
     fn topout(cells: &[[i32; 2]]) -> bool;
@@ -66,6 +67,7 @@ mod tests {
         assert_eq!(TojRules::VISIBLE_HEIGHT, 20);
         assert_eq!(TojRules::TOPOUT_HEIGHT, Some(20));
         assert_eq!(TojRules::LOOKAHEAD_CAP, None);
+        assert_eq!(TojRules::SPAWN_HEIGHT, 20);
         const {
             assert!(!TojRules::DELIVER_IMMEDIATELY);
         }
@@ -74,6 +76,7 @@ mod tests {
         assert_eq!(BotrisRules::VISIBLE_HEIGHT, 20);
         assert_eq!(BotrisRules::TOPOUT_HEIGHT, None);
         assert_eq!(BotrisRules::LOOKAHEAD_CAP, None);
+        assert_eq!(BotrisRules::SPAWN_HEIGHT, 19);
         const {
             assert!(!BotrisRules::DELIVER_IMMEDIATELY);
         }
@@ -82,6 +85,7 @@ mod tests {
         assert_eq!(IoRules::VISIBLE_HEIGHT, 20);
         assert_eq!(IoRules::TOPOUT_HEIGHT, None);
         assert_eq!(IoRules::LOOKAHEAD_CAP, Some(5));
+        assert_eq!(IoRules::SPAWN_HEIGHT, 21);
         const {
             assert!(IoRules::DELIVER_IMMEDIATELY);
         }

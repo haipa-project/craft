@@ -22,7 +22,7 @@ Tuning, comparison, distributed execution and TUI tools for Tetris engines. Game
 
 ## Build and run
 
-`haipa-craft` does not include an engine binary. Running tuning, comparison, connect helpers or TUI match operations requires a `haipa_engine` executable implementing the `haipa-engine` v1 protocol (see [PROTOCOL.md](PROTOCOL.md)); any executable implementing that protocol can be used.
+`haipa-craft` does not include an engine binary. Running tuning, comparison, connect helpers or TUI match operations requires a `haipa_engine` executable implementing the `haipa-engine` v2 protocol (see [PROTOCOL.md](PROTOCOL.md)); any executable implementing that protocol can be used.
 
 Build and run from this repository (replace `/path/to/haipa_engine` with your engine binary):
 
@@ -93,7 +93,7 @@ Engine-gated tests find the engine via `HAIPA_ENGINE`. When it is absent they pr
 
 ## Documentation
 
-- [PROTOCOL.md](PROTOCOL.md): authoritative `haipa-engine` v1 and `haipa-connect` v1 wire contracts, versioning policy and fingerprint definition.
+- [PROTOCOL.md](PROTOCOL.md): authoritative `haipa-engine` v2 and `haipa-connect` v1 wire contracts, versioning policy and fingerprint definition.
 - [AGENTS.md](AGENTS.md): architecture, module boundaries, commands and development rules.
 
 ## License
