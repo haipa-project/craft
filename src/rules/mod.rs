@@ -29,7 +29,7 @@ pub trait PlatformRules {
     const PLATFORM: Platform;
     const VISIBLE_HEIGHT: usize;
     const TOPOUT_HEIGHT: Option<usize>;
-    const LOOKAHEAD_CAP: Option<usize>;
+    const QUEUE_LENGTH: usize;
     const DELIVER_IMMEDIATELY: bool;
     const SPAWN_HEIGHT: usize;
 
@@ -66,7 +66,7 @@ mod tests {
         assert_eq!(TojRules::PLATFORM, Platform::Toj);
         assert_eq!(TojRules::VISIBLE_HEIGHT, 20);
         assert_eq!(TojRules::TOPOUT_HEIGHT, Some(20));
-        assert_eq!(TojRules::LOOKAHEAD_CAP, None);
+        assert_eq!(TojRules::QUEUE_LENGTH, 6);
         assert_eq!(TojRules::SPAWN_HEIGHT, 20);
         const {
             assert!(!TojRules::DELIVER_IMMEDIATELY);
@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(BotrisRules::PLATFORM, Platform::Botris);
         assert_eq!(BotrisRules::VISIBLE_HEIGHT, 20);
         assert_eq!(BotrisRules::TOPOUT_HEIGHT, None);
-        assert_eq!(BotrisRules::LOOKAHEAD_CAP, None);
+        assert_eq!(BotrisRules::QUEUE_LENGTH, 6);
         assert_eq!(BotrisRules::SPAWN_HEIGHT, 19);
         const {
             assert!(!BotrisRules::DELIVER_IMMEDIATELY);
@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(IoRules::PLATFORM, Platform::Io);
         assert_eq!(IoRules::VISIBLE_HEIGHT, 20);
         assert_eq!(IoRules::TOPOUT_HEIGHT, None);
-        assert_eq!(IoRules::LOOKAHEAD_CAP, Some(5));
+        assert_eq!(IoRules::QUEUE_LENGTH, 5);
         assert_eq!(IoRules::SPAWN_HEIGHT, 21);
         const {
             assert!(IoRules::DELIVER_IMMEDIATELY);

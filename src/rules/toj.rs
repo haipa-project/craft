@@ -156,7 +156,7 @@ impl PlatformRules for TojRules {
     const PLATFORM: Platform = Platform::Toj;
     const VISIBLE_HEIGHT: usize = VISIBLE_HEIGHT;
     const TOPOUT_HEIGHT: Option<usize> = Some(TOPOUT_HEIGHT);
-    const LOOKAHEAD_CAP: Option<usize> = None;
+    const QUEUE_LENGTH: usize = 6;
     const DELIVER_IMMEDIATELY: bool = false;
     const SPAWN_HEIGHT: usize = 20;
 
@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(TojRules::PLATFORM, Platform::Toj);
         assert_eq!(TojRules::VISIBLE_HEIGHT, 20);
         assert_eq!(TojRules::TOPOUT_HEIGHT, Some(20));
-        assert_eq!(TojRules::LOOKAHEAD_CAP, None);
+        assert_eq!(TojRules::QUEUE_LENGTH, 6);
         const {
             assert!(!TojRules::DELIVER_IMMEDIATELY);
         }

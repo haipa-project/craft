@@ -39,9 +39,6 @@ fn handshake_reports_all_platforms() {
     assert_eq!(io.theta_dim, 193);
     assert_eq!(toj.topout_height, Some(20));
     assert_eq!(botris.topout_height, None);
-    assert_eq!(toj.lookahead_cap, None);
-    assert_eq!(botris.lookahead_cap, None);
-    assert_eq!(io.lookahead_cap, Some(5));
 }
 
 #[test]
@@ -57,6 +54,7 @@ fn move_requires_configure_on_connection() {
         current: Piece::T,
         position: [3, 20],
         rotation: 0,
+        start_y: 20,
         queue: vec![Piece::I, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L],
         hold: None,
         state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
@@ -70,7 +68,6 @@ fn move_requires_configure_on_connection() {
             platform: Platform::Toj,
             theta: info.default_theta.clone(),
             spawn_height: 20,
-            start_y: 20,
             options: SeatOptions { budget: 10 },
         })
         .expect("configure seat");

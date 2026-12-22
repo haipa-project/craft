@@ -39,9 +39,7 @@ pub struct PlatformInfo {
     pub default_theta: Vec<f64>,
     pub board_width: usize,
     pub board_height: usize,
-    pub visible_height: usize,
     pub topout_height: Option<usize>,
-    pub lookahead_cap: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -80,7 +78,6 @@ pub struct ConfigureParams {
     pub platform: Platform,
     pub theta: Vec<f64>,
     pub spawn_height: usize,
-    pub start_y: usize,
     pub options: SeatOptions,
 }
 
@@ -88,7 +85,6 @@ impl ConfigureParams {
     pub fn validate(&self) -> Result<(), String> {
         self.options.validate()?;
         validate_board_y("spawn_height", self.spawn_height)?;
-        validate_board_y("start_y", self.start_y)?;
         Ok(())
     }
 }
@@ -138,6 +134,7 @@ pub struct MoveParams {
     pub current: Piece,
     pub position: [i32; 2],
     pub rotation: u8,
+    pub start_y: usize,
     pub queue: Vec<Piece>,
     pub hold: Option<Piece>,
     pub state: Value,
@@ -165,6 +162,7 @@ impl MoveParams {
         if self.rotation > 3 {
             return Err("rotation must be between 0 and 3".to_string());
         }
+        validate_board_y("start_y", self.start_y)?;
         Ok(())
     }
 }
@@ -221,14 +219,13 @@ mod tests {
             platform: Platform::Toj,
             theta: vec![1.0, 2.0],
             spawn_height: 20,
-            start_y: 20,
             options: SeatOptions { budget: 100 },
         };
         let value = serde_json::to_value(&params).unwrap();
         assert_eq!(value["platform"], "toj");
         assert_eq!(value["theta"], serde_json::json!([1.0, 2.0]));
         assert_eq!(value["spawn_height"], 20);
-        assert_eq!(value["start_y"], 20);
+        assert!(value.get("start_y").is_none());
         assert_eq!(value["options"], serde_json::json!({"budget": 100}));
         assert!(value.get("session").is_none());
         let decoded: ConfigureParams = serde_json::from_value(value).unwrap();
@@ -242,6 +239,7 @@ mod tests {
             current: Piece::T,
             position: [3, 20],
             rotation: 1,
+            start_y: 20,
             queue: vec![Piece::I],
             hold: Some(Piece::L),
             state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
@@ -250,6 +248,7 @@ mod tests {
         assert_eq!(value["current"], "T");
         assert_eq!(value["position"], serde_json::json!([3, 20]));
         assert_eq!(value["rotation"], 1);
+        assert_eq!(value["start_y"], 20);
         let decoded: MoveParams = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, params);
     }
@@ -260,7 +259,6 @@ mod tests {
             platform: Platform::Toj,
             theta: vec![],
             spawn_height: 20,
-            start_y: 20,
             options: SeatOptions { budget: 100 },
         };
         assert!(valid_configure.validate().is_ok());
@@ -271,7 +269,7 @@ mod tests {
         .validate()
         .is_err());
         assert!(ConfigureParams {
-            start_y: BOARD_HEIGHT - 1,
+            spawn_height: BOARD_HEIGHT - 1,
             ..valid_configure
         }
         .validate()
@@ -282,6 +280,7 @@ mod tests {
             current: Piece::T,
             position: [3, 20],
             rotation: 0,
+            start_y: 20,
             queue: vec![Piece::I],
             hold: None,
             state: Value::Null,
@@ -295,6 +294,12 @@ mod tests {
         .is_err());
         assert!(MoveParams {
             rotation: 4,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            start_y: BOARD_HEIGHT - 1,
             ..valid_move.clone()
         }
         .validate()

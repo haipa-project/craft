@@ -15,8 +15,6 @@ use super::{MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat}
 
 pub type SnapshotObserver<'a> = &'a (dyn Fn(MatchSnapshot) + Send + Sync);
 
-const MATCH_LOOKAHEAD: usize = 6;
-
 fn match_key(platform: Platform, label: &str, seed_first: u64, seed_second: u64) -> u64 {
     let mut key = 0xcbf2_9ce4_8422_2325u64;
     let parts = [platform.as_str().as_bytes(), label.as_bytes()];
@@ -82,7 +80,7 @@ struct PlayerRuntime<R: PlatformRules> {
 
 impl<R: PlatformRules> PlayerRuntime<R> {
     fn new(seed: u64) -> Self {
-        let lookahead = R::LOOKAHEAD_CAP.map_or(MATCH_LOOKAHEAD, |cap| MATCH_LOOKAHEAD.min(cap));
+        let lookahead = R::QUEUE_LENGTH;
         Self {
             lookahead,
             board: Board::new(),
@@ -109,6 +107,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             current,
             position: [spawn_x(current, BOARD_WIDTH), R::SPAWN_HEIGHT as i32],
             rotation: 0,
+            start_y: R::SPAWN_HEIGHT,
             queue,
             hold: self.stream.hold,
             state: R::engine_state(&self.battle),
@@ -248,7 +247,6 @@ fn play_match<R: PlatformRules>(
             platform: job.platform,
             theta: job.theta_first.clone(),
             spawn_height: R::SPAWN_HEIGHT,
-            start_y: R::SPAWN_HEIGHT,
             options: first_options.clone(),
         })
         .with_context(|| format!("configuring first {} seat", job.platform))
@@ -258,7 +256,6 @@ fn play_match<R: PlatformRules>(
             platform: job.platform,
             theta: job.theta_second.clone(),
             spawn_height: R::SPAWN_HEIGHT,
-            start_y: R::SPAWN_HEIGHT,
             options: second_options.clone(),
         })
         .with_context(|| format!("configuring second {} seat", job.platform))

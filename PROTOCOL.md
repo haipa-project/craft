@@ -66,9 +66,7 @@ Response data:
       "default_theta": [theta_dim finite doubles],
       "board_width": 10,
       "board_height": 24,
-      "visible_height": 20,
-      "topout_height": 20,
-      "lookahead_cap": null
+      "topout_height": 20
     }
   ]
 }
@@ -78,7 +76,7 @@ The example abbreviates the `platforms` array and `default_theta` for readabilit
 
 `default_theta` is the platform's default theta and determines `theta_dim`; it always has `theta_dim` finite values. Typical values are `247` for `toj`, `156` for `botris`, and `193` for `io`; clients must read the dimension from the handshake per platform and engine binary rather than hard-code it.
 
-`visible_height` is the number of bottom rows a board view shows. `topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules. `lookahead_cap` limits how much of the supplied queue the engine looks ahead through; it is `5` for `io` and `null` for `toj` and `botris`, where the engine uses the full queue length.
+`topout_height` is the row at or above which a placement tops out; it is `20` for `toj` and `null` for `botris` and `io`, which follow their own match termination rules.
 
 The handshake must be the first request. A successful handshake can happen only once per process. Every other command before a successful handshake returns `handshake_required`.
 
@@ -93,7 +91,6 @@ Request data:
   "platform": "toj",
   "theta": [theta_dim finite doubles],
   "spawn_height": 20,
-  "start_y": 20,
   "options": {
     "budget": 100
   }
@@ -102,7 +99,7 @@ Request data:
 
 `theta.len()` must equal `theta_dim` reported for the configured platform by this engine and every value must be a finite JSON number. `options.budget` must be a JSON integer in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults.
 
-`spawn_height` and `start_y` are JSON integers in `2..=board_height-2`. They use the same bottom-left absolute coordinate convention as `move.position`: `spawn_height` is the y coordinate of a piece's bounding-box bottom-left corner when it spawns, and `start_y` is the y coordinate of a fresh piece when the bot starts moving after gravity has acted. New pieces spawn in rotation 0 with the horizontal position centered: `x = (board_width - piece_width) / 2` using integer division, where `piece_width` is the width of the piece's spawn shape. `haipa-craft` match simulation sends the platform spawn height for both fields (`20` on `toj`, `19` on `botris`, `21` on `io`). The engine uses `spawn_height` when spawning pieces during lookahead search and for spawn-line evaluation; `start_y` is reserved for real-game clients and is currently accepted but ignored by the engine.
+`spawn_height` is a JSON integer in `2..=board_height-2`. It uses the same bottom-left absolute coordinate convention as `move.position`: it is the y coordinate of a piece's bounding-box bottom-left corner when it spawns. New pieces spawn in rotation 0 with the horizontal position centered: `x = (board_width - piece_width) / 2` using integer division, where `piece_width` is the width of the piece's spawn shape. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`). The engine uses `spawn_height` when spawning pieces during lookahead search and for spawn-line evaluation.
 
 Response data:
 
@@ -122,6 +119,7 @@ Request data:
   "current": "T",
   "position": [3, 20],
   "rotation": 0,
+  "start_y": 20,
   "queue": ["I", "O", "S", "Z", "J"],
   "hold": "L",
   "state": {}
@@ -132,7 +130,9 @@ Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is
 
 `position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=board_width-1` and `position[1]` in `0..=board_height-1`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
 
-`queue` lists upcoming pieces after `current` and must contain at least one piece. The engine looks ahead through the supplied queue, using `min(queue.len(), lookahead_cap)` entries when the platform has a cap and the full queue length otherwise. Match simulation supplies six queue pieces (five on `io`); because `toj` and `botris` have no lookahead cap, sending a longer queue deepens search and increases runtime.
+`start_y` is a JSON integer in `2..=board_height-2`, using the same bottom-left absolute coordinate convention: it is the y coordinate of a fresh piece before the bot starts moving for this move and may change from move to move. It is reserved for real-game clients and is currently accepted but ignored by the engine. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`) on every move.
+
+`queue` lists upcoming pieces after `current` and must contain at least one piece. The engine may look ahead through the full supplied queue; there is no protocol-level lookahead cap, so the client controls search depth by the queue length it supplies. `haipa-craft` match simulation supplies six queue pieces (five on `io`); sending a longer queue deepens search and increases runtime.
 
 `state` carries the match state owned by `haipa-craft` and needed by the engine's search evaluation. It has one of three shapes. `combo` and `under_attack` (on `toj`) are 32-bit signed JSON integers. `b2b` is a JSON boolean on `toj` and `botris`, and a 32-bit signed JSON integer chain counter on `io`.
 

@@ -342,7 +342,7 @@ impl PlatformRules for IoRules {
     const PLATFORM: Platform = Platform::Io;
     const VISIBLE_HEIGHT: usize = VISIBLE_HEIGHT;
     const TOPOUT_HEIGHT: Option<usize> = None;
-    const LOOKAHEAD_CAP: Option<usize> = Some(5);
+    const QUEUE_LENGTH: usize = 5;
     const DELIVER_IMMEDIATELY: bool = true;
     const SPAWN_HEIGHT: usize = 21;
 
@@ -939,7 +939,7 @@ mod tests {
         assert_eq!(IoRules::PLATFORM, Platform::Io);
         assert_eq!(IoRules::VISIBLE_HEIGHT, 20);
         assert_eq!(IoRules::TOPOUT_HEIGHT, None);
-        assert_eq!(IoRules::LOOKAHEAD_CAP, Some(5));
+        assert_eq!(IoRules::QUEUE_LENGTH, 5);
         const {
             assert!(IoRules::DELIVER_IMMEDIATELY);
         }

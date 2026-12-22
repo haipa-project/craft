@@ -262,7 +262,7 @@ impl PlatformRules for BotrisRules {
     const PLATFORM: Platform = Platform::Botris;
     const VISIBLE_HEIGHT: usize = VISIBLE_HEIGHT;
     const TOPOUT_HEIGHT: Option<usize> = None;
-    const LOOKAHEAD_CAP: Option<usize> = None;
+    const QUEUE_LENGTH: usize = 6;
     const DELIVER_IMMEDIATELY: bool = false;
     const SPAWN_HEIGHT: usize = 19;
 
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(BotrisRules::PLATFORM, Platform::Botris);
         assert_eq!(BotrisRules::VISIBLE_HEIGHT, 20);
         assert_eq!(BotrisRules::TOPOUT_HEIGHT, None);
-        assert_eq!(BotrisRules::LOOKAHEAD_CAP, None);
+        assert_eq!(BotrisRules::QUEUE_LENGTH, 6);
         const {
             assert!(!BotrisRules::DELIVER_IMMEDIATELY);
         }
