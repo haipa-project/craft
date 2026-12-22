@@ -25,7 +25,7 @@ Envelope:
 Request:
 
 ```json
-{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 2, "client": {"name": "haipa-craft", "version": "0.1.0"}}}
+{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 2}}
 ```
 
 Success response:
@@ -47,7 +47,7 @@ Every request carries a string `command` and an object `data`. Responses contain
 Request data:
 
 ```json
-{"protocol": "haipa-engine", "version": 2, "client": {"name": "haipa-craft", "version": "0.1.0"}}
+{"protocol": "haipa-engine", "version": 2}
 ```
 
 `version` must be a JSON integer.

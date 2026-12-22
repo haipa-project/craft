@@ -14,12 +14,6 @@ pub const COMMAND_CONFIGURE: &str = "configure";
 pub const COMMAND_MOVE: &str = "move";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ClientInfo {
-    pub name: String,
-    pub version: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct EngineInfo {
     pub name: String,
     pub version: String,
@@ -29,7 +23,6 @@ pub struct EngineInfo {
 pub struct HandshakeParams {
     pub protocol: String,
     pub version: u32,
-    pub client: ClientInfo,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -9,14 +9,11 @@ use serde_json::Value;
 
 use crate::platform::Platform;
 use crate::protocol::{
-    ClientInfo, ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move,
-    MoveParams, MoveResult, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE,
-    COMMAND_MOVE, PROTOCOL_NAME, PROTOCOL_VERSION,
+    ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move, MoveParams,
+    MoveResult, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE, COMMAND_MOVE,
+    PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use crate::theta::validate_theta;
-
-pub const CLIENT_NAME: &str = "haipa-craft";
-pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn engine_binary(explicit: Option<PathBuf>) -> PathBuf {
     if let Some(path) = explicit {
@@ -78,10 +75,6 @@ impl EngineClient {
             &HandshakeParams {
                 protocol: PROTOCOL_NAME.to_string(),
                 version: PROTOCOL_VERSION,
-                client: ClientInfo {
-                    name: CLIENT_NAME.to_string(),
-                    version: CLIENT_VERSION.to_string(),
-                },
             },
         )?;
         if result.protocol != PROTOCOL_NAME || result.version != PROTOCOL_VERSION {
