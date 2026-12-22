@@ -14,7 +14,7 @@ src/theta.rs       little-endian f64 theta IO, defaults/zero/file resolution, at
 src/protocol.rs    haipa-engine v2 request/response types and validation
 src/engine/        stdio engine process client, handshake/version check, configure/move calls, probe
 src/rules/         Rust-owned game rules and mechanics
-  board.rs         10x24 colored board, placement, line clears, garbage rise
+  board.rs         10x40 colored board, placement, line clears, garbage rise
   piece.rs         piece enum, cell codes, preview shapes
   rng.rs           mt19937_64, mixed_seed, uniform helpers, bag shuffle
   toj.rs           toj attack/combo/b2b, packets, cancel, garbage rise, top-out
@@ -42,7 +42,7 @@ tests/             engine-gated integration tests and CLI smoke tests
 - Live `MatchSnapshot` frames are emitted after each player's move with a stable `match_key` and a `finished` flag. `progress::featured_board_observer` pins one match until it finishes and throttles it to a runtime-adjustable rate (default 3 turns/s) so the TUI board never jumps between concurrent matches.
 - `BoardControl`, shared through `Reporter::board_control`, toggles sync mode (renders every turn at the configured update rate and waits for the UI to acknowledge each frame) and adjusts the update rate in 0.1/s steps. The rate counts turns (both player snapshots of one turn share one rate slot), not individual player-move frames. Board visibility, sync and rate are persisted in the `board` section of the TUI config and restored for new operations.
 - The Rust simulation is validated move-for-move by golden tests across all three platforms and many seeds (identical attack/clear/moves/dead). Changes to rules, garbage order, RNG call order, seat configuration, or protocol fields can break that parity; add golden tests when touching them.
-- Top-edge placements: on botris and io the engine can return a landing whose shape extends above row 23 (only toj tops out before placement). `Board::place_cells` ignores cells with `y >= 24` while still rejecting cells with `x` outside the width or `y < 0`; cells in bounds are placed normally. Golden cases are pinned in `tests/engine_integration.rs`.
+- Top-edge placements: on botris and io the engine can return a landing whose shape extends above row 23 (only toj tops out before placement). `Board::place_cells` accepts the 10x40 client board, places cells with `y < 40`, and ignores cells with `y >= 40` while still rejecting cells with `x` outside the width or `y < 0`. Golden cases are pinned in `tests/engine_integration.rs`.
 - `Reporter` is the only channel from long-running operations to the TUI or plain output. Operations never touch terminal state directly. Live match board frames go through `Reporter::board`.
 - `MatchOptions` is the single source of truth for match and budget overrides. `seat_options` resolves explicit per-seat `SeatOptions` budgets; the protocol has no sentinel zeroes. Validation limits: moves 1..=10000, budget 1..=100000, per-seat budget 1..=100000. `budget` is the user-facing and wire name for the engine's per-move search iteration budget.
 - Search lookahead is driven by the move queue length (match simulation sends 6 queue pieces, 5 on io); beam shape, halt threshold, and transposition table sizing stay engine-internal defaults.

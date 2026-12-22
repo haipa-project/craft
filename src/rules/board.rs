@@ -1,7 +1,7 @@
 use crate::rules::piece::{piece_shape_valid, Piece};
 
 pub const BOARD_WIDTH: usize = 10;
-pub const BOARD_HEIGHT: usize = 24;
+pub const BOARD_HEIGHT: usize = 40;
 pub const VISIBLE_HEIGHT: usize = 20;
 pub type Cell = u8;
 pub const CELL_EMPTY: Cell = 0;
@@ -198,15 +198,24 @@ mod tests {
     }
 
     #[test]
-    fn placement_cells_above_the_board_are_masked_like_cpp_board_put() {
+    fn placement_cells_above_row_30_are_placed_and_cells_above_board_are_masked() {
         let mut board = Board::new();
         let cleared = board
-            .place_cells(Piece::L, &[[6, 22], [6, 23], [5, 24], [6, 24]])
+            .place_cells(Piece::L, &[[6, 30], [6, 31], [5, 32], [6, 32]])
             .unwrap();
         assert_eq!(cleared, 0);
-        assert_eq!(board.cell(6, 22), Piece::L.code());
-        assert_eq!(board.cell(6, 23), Piece::L.code());
-        assert_eq!(board.highest_y(), Some(23));
+        assert_eq!(board.cell(6, 30), Piece::L.code());
+        assert_eq!(board.cell(6, 31), Piece::L.code());
+        assert_eq!(board.cell(5, 32), Piece::L.code());
+        assert_eq!(board.cell(6, 32), Piece::L.code());
+        assert_eq!(board.highest_y(), Some(32));
+        let cleared = board
+            .place_cells(Piece::L, &[[6, 38], [6, 39], [5, 40], [6, 40]])
+            .unwrap();
+        assert_eq!(cleared, 0);
+        assert_eq!(board.cell(6, 38), Piece::L.code());
+        assert_eq!(board.cell(6, 39), Piece::L.code());
+        assert_eq!(board.highest_y(), Some(39));
     }
 
     #[test]
@@ -225,18 +234,18 @@ mod tests {
     fn garbage_multiple_rows_shift_and_validate() {
         let mut board = Board::new();
         board.cells[0][1] = Piece::T.code();
-        board.cells[23][2] = Piece::L.code();
+        board.cells[BOARD_HEIGHT - 1][2] = Piece::L.code();
         assert!(!board.rise_garbage_rows(1, 10));
-        assert!(!board.rise_garbage_rows(24, 0));
+        assert!(!board.rise_garbage_rows(BOARD_HEIGHT, 0));
         assert!(board.rise_garbage_rows(0, 4));
         assert_eq!(board.cell(1, 0), Piece::T.code());
-        assert_eq!(board.cell(2, 23), Piece::L.code());
+        assert_eq!(board.cell(2, BOARD_HEIGHT - 1), Piece::L.code());
         assert!(board.rise_garbage_rows(2, 4));
         assert_eq!(board.cell(4, 0), CELL_EMPTY);
         assert_eq!(board.cell(0, 0), CELL_GARBAGE);
         assert_eq!(board.cell(0, 1), CELL_GARBAGE);
         assert_eq!(board.cell(1, 2), Piece::T.code());
-        assert_eq!(board.cell(2, 23), CELL_EMPTY);
+        assert_eq!(board.cell(2, BOARD_HEIGHT - 1), CELL_EMPTY);
         let expected_garbage = ((1u16 << BOARD_WIDTH) - 1) & !(1u16 << 4);
         let rows = board.rows();
         assert_eq!(rows[0], expected_garbage);

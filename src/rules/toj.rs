@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn apply_garbage_failure_keeps_remaining_packets() {
         let mut battle = TojBattle::default();
-        receive(&mut battle, 24);
+        receive(&mut battle, BOARD_HEIGHT as u64);
         receive(&mut battle, 5);
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
@@ -351,7 +351,7 @@ mod tests {
     fn apply_garbage_failure_after_success_keeps_risen_rows() {
         let mut battle = TojBattle::default();
         receive(&mut battle, 2);
-        receive(&mut battle, 25);
+        receive(&mut battle, BOARD_HEIGHT as u64 + 1);
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
         assert!(!apply_garbage(&mut battle, &mut board, 0, &mut rng));
@@ -371,7 +371,7 @@ mod tests {
         let mut board = Board::new();
         assert!(rise_garbage(&mut board, 0, 3));
         assert!(board.is_empty());
-        assert!(!rise_garbage(&mut board, 24, 3));
+        assert!(!rise_garbage(&mut board, BOARD_HEIGHT, 3));
         assert!(!rise_garbage(&mut board, 1, 10));
         assert!(rise_garbage(&mut board, 1, 3));
         assert_eq!(board.rows()[0], rows_with_hole(3));
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn resolve_turn_dead_on_oversized_packet() {
         let mut battle = TojBattle::default();
-        receive(&mut battle, 25);
+        receive(&mut battle, BOARD_HEIGHT as u64 + 1);
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
         let outcome = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);

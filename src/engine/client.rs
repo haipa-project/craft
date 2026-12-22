@@ -246,6 +246,19 @@ mod tests {
     }
 
     #[test]
+    fn handshake_rejects_mismatched_board_width() {
+        let (_dir, path) = script_engine(
+            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":2,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
+        );
+        let error = EngineClient::spawn(&path).err().expect("spawn must fail");
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("reports board width 9, expected 10"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
     fn response_with_both_data_and_error_is_rejected() {
         let (_dir, path) = script_engine(
             "printf '%s\\n' '{\"data\":{},\"error\":{\"code\":\"invalid_request\",\"message\":\"both\"}}'",
