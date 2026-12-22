@@ -1286,7 +1286,7 @@ mod tests {
         assert_eq!(normalize_listen_address("0.0.0.0:4321"), "0.0.0.0:4321");
         assert_eq!(normalize_listen_address("127.0.0.1:0"), "127.0.0.1:0");
         let Some(engine) = test_engine_binary() else {
-            println!("skipping listen address test: no haipa_engine binary available");
+            println!("skipping listen address test: set HAIPA_ENGINE to a haipa_engine binary");
             return;
         };
         let server = ServerInner::listen(ServerConfig {
@@ -1306,7 +1306,7 @@ mod tests {
     #[test]
     fn shadow_completes_straggler_once_and_ignores_late_submit() {
         let Some(engine) = test_engine_binary() else {
-            println!("skipping shadow test: no haipa_engine binary available");
+            println!("skipping shadow test: set HAIPA_ENGINE to a haipa_engine binary");
             return;
         };
         let reporter = Arc::new(TestReporter::default());

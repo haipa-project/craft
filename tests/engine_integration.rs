@@ -18,13 +18,7 @@ fn engine_binary() -> Option<PathBuf> {
             }
         }
     }
-    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
-    if default.is_file() {
-        return Some(default);
-    }
-    eprintln!(
-        "skipping engine integration test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
-    );
+    eprintln!("skipping engine integration test: set HAIPA_ENGINE to a haipa_engine binary");
     None
 }
 

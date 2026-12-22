@@ -689,8 +689,7 @@ mod tests {
                 }
             }
         }
-        let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
-        default.is_file().then_some(default)
+        None
     }
 
     fn base_config(
@@ -904,7 +903,7 @@ mod tests {
     #[test]
     fn engine_compare_properties() {
         let Some(engine) = available_engine() else {
-            eprintln!("skipping engine compare test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
+            eprintln!("skipping engine compare test: set HAIPA_ENGINE to a haipa_engine binary");
             return;
         };
         let handshake = probe_engine(&engine).unwrap();
@@ -1006,7 +1005,7 @@ mod tests {
     #[test]
     fn engine_compare_per_player_engines_and_budgets_match_listen() {
         let Some(engine) = available_engine() else {
-            eprintln!("skipping engine compare per-player test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
+            eprintln!("skipping engine compare per-player test: set HAIPA_ENGINE to a haipa_engine binary");
             return;
         };
         let directory = tempfile::tempdir().unwrap();
@@ -1050,7 +1049,9 @@ mod tests {
     #[test]
     fn engine_compare_listen_matches_local() {
         let Some(engine) = available_engine() else {
-            eprintln!("skipping engine compare listen test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
+            eprintln!(
+                "skipping engine compare listen test: set HAIPA_ENGINE to a haipa_engine binary"
+            );
             return;
         };
         let handshake = probe_engine(&engine).unwrap();

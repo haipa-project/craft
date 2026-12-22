@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn fingerprint_matches_real_engine() {
         let Some(binary) = test_engine_binary() else {
-            println!("skipping fingerprint engine test: no haipa_engine binary available");
+            println!("skipping fingerprint engine test: set HAIPA_ENGINE to a haipa_engine binary");
             return;
         };
         let toj = compute_fingerprint(&binary, Platform::Toj).unwrap();

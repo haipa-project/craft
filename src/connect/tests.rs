@@ -176,7 +176,7 @@ fn reporter_pair() -> (Arc<RecordingReporter>, Arc<dyn Reporter>) {
 #[test]
 fn remote_dispatch_matches_local_results() {
     let Some(engine) = test_engine_binary() else {
-        println!("skipping remote dispatch test: no haipa_engine binary available");
+        println!("skipping remote dispatch test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let (recorder, reporter) = reporter_pair();
@@ -311,7 +311,7 @@ fn remote_dispatch_matches_local_results() {
 #[test]
 fn raw_protocol_requeue_and_stop_probe() {
     let Some(engine) = test_engine_binary() else {
-        println!("skipping raw protocol test: no haipa_engine binary available");
+        println!("skipping raw protocol test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let (recorder, reporter) = reporter_pair();
@@ -574,7 +574,7 @@ fn raw_protocol_requeue_and_stop_probe() {
 #[test]
 fn local_batch_matches_runner_and_cancel_removes_jobs() {
     let Some(engine) = test_engine_binary() else {
-        println!("skipping local batch test: no haipa_engine binary available");
+        println!("skipping local batch test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let (_recorder, reporter) = reporter_pair();
@@ -681,7 +681,9 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
 #[test]
 fn remote_dispatch_uses_secondary_engine_and_budget() {
     let Some(engine) = test_engine_binary() else {
-        println!("skipping secondary engine dispatch test: no haipa_engine binary available");
+        println!(
+            "skipping secondary engine dispatch test: set HAIPA_ENGINE to a haipa_engine binary"
+        );
         return;
     };
     let directory = tempfile::tempdir().unwrap();
@@ -782,7 +784,7 @@ fn remote_dispatch_uses_secondary_engine_and_budget() {
 #[test]
 fn helper_rejects_fingerprint_mismatch() {
     let Some(engine) = test_engine_binary() else {
-        println!("skipping helper fingerprint test: no haipa_engine binary available");
+        println!("skipping helper fingerprint test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

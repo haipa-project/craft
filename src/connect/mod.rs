@@ -149,10 +149,5 @@ pub(crate) fn test_engine_binary() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let default =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
-    if default.is_file() {
-        return Some(default);
-    }
     None
 }

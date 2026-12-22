@@ -1323,8 +1323,7 @@ fn available_engine() -> Option<PathBuf> {
             }
         }
     }
-    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
-    default.is_file().then_some(default)
+    None
 }
 
 fn engine_expected<'a>(
@@ -1351,7 +1350,7 @@ fn engine_expected<'a>(
 #[test]
 fn engine_tuner_listen_matches_local() {
     let Some(engine) = available_engine() else {
-        eprintln!("skipping engine tuner listen test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine");
+        eprintln!("skipping engine tuner listen test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let directory = tempfile::tempdir().unwrap();
@@ -1422,9 +1421,7 @@ fn engine_tuner_listen_matches_local() {
 #[test]
 fn engine_tuner_resume_cancel_and_validation() {
     let Some(engine) = available_engine() else {
-        eprintln!(
-            "skipping engine tuner test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
-        );
+        eprintln!("skipping engine tuner test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let handshake = probe_engine(&engine).unwrap();

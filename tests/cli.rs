@@ -14,8 +14,7 @@ fn engine_binary() -> Option<PathBuf> {
             }
         }
     }
-    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../haipa/build/haipa_engine");
-    default.is_file().then_some(default)
+    None
 }
 
 #[test]
@@ -109,7 +108,7 @@ fn missing_engine_reports_a_clear_error() {
 fn compare_accepts_per_player_engine_and_budget_flags() {
     let Some(engine) = engine_binary() else {
         eprintln!(
-            "skipping CLI compare per-player test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
+            "skipping CLI compare per-player test: set HAIPA_ENGINE to a haipa_engine binary"
         );
         return;
     };
@@ -163,9 +162,7 @@ fn compare_accepts_per_player_engine_and_budget_flags() {
 #[test]
 fn compare_runs_in_plain_mode_with_an_engine() {
     let Some(engine) = engine_binary() else {
-        eprintln!(
-            "skipping CLI compare test: set HAIPA_ENGINE or build ../haipa/build/haipa_engine"
-        );
+        eprintln!("skipping CLI compare test: set HAIPA_ENGINE to a haipa_engine binary");
         return;
     };
     let output = Command::new(binary())
