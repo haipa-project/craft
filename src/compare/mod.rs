@@ -1,5 +1,5 @@
 //! The seat baseline resolves the first seat's effective options and applies them to both
-//! seats, unlike the legacy Go tool.
+//! seats.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
