@@ -102,8 +102,11 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         self.stream.fill::<R>(self.lookahead);
         let current = self.stream.next[0];
         let queue = self.stream.next[1..=self.lookahead].to_vec();
+        let rows = self.board.rows();
+        let mut board = vec![0u16; crate::protocol::BOARD_HEIGHT];
+        board[..rows.len()].copy_from_slice(&rows);
         let params = MoveParams {
-            board: self.board.rows().to_vec(),
+            board,
             current,
             position: [spawn_x(current, BOARD_WIDTH), R::SPAWN_HEIGHT as i32],
             rotation: 0,

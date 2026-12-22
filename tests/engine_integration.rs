@@ -50,7 +50,7 @@ fn move_requires_configure_on_connection() {
     let info = handshake.platform(Platform::Toj).unwrap();
     let mut client = EngineClient::spawn(&binary).expect("engine handshake");
     let move_params = MoveParams {
-        board: vec![0; 24],
+        board: vec![0; haipa_craft::protocol::BOARD_HEIGHT],
         current: Piece::T,
         position: [3, 20],
         rotation: 0,

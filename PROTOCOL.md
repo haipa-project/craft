@@ -65,7 +65,6 @@ Response data:
       "theta_dim": 247,
       "default_theta": [theta_dim finite doubles],
       "board_width": 10,
-      "board_height": 24,
       "topout_height": 20
     }
   ]
@@ -99,7 +98,7 @@ Request data:
 
 `theta.len()` must equal `theta_dim` reported for the configured platform by this engine and every value must be a finite JSON number. `options.budget` must be a JSON integer in 1..=100000. Beam shape, halt threshold, and transposition table sizing are engine-internal defaults.
 
-`spawn_height` is a JSON integer in `2..=board_height-2`. It uses the same bottom-left absolute coordinate convention as `move.position`: it is the y coordinate of a piece's bounding-box bottom-left corner when it spawns. New pieces spawn in rotation 0 with the horizontal position centered: `x = (board_width - piece_width) / 2` using integer division, where `piece_width` is the width of the piece's spawn shape. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`). The engine uses `spawn_height` when spawning pieces during lookahead search and for spawn-line evaluation.
+`spawn_height` is a JSON integer in `2..=22` (the engine evaluates the bottom 24 rows of the board, leaving two rows of headroom above the spawn line). It uses the same bottom-left absolute coordinate convention as `move.position`: it is the y coordinate of a piece's bounding-box bottom-left corner when it spawns. New pieces spawn in rotation 0 with the horizontal position centered: `x = (board_width - piece_width) / 2` using integer division, where `piece_width` is the width of the piece's spawn shape. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`). The engine uses `spawn_height` when spawning pieces during lookahead search and for spawn-line evaluation.
 
 Response data:
 
@@ -115,7 +114,7 @@ Request data:
 
 ```json
 {
-  "board": [24 row masks, row 0 bottom],
+  "board": [40 row masks, row 0 bottom],
   "current": "T",
   "position": [3, 20],
   "rotation": 0,
@@ -126,11 +125,11 @@ Request data:
 }
 ```
 
-Coordinates: board width is 10 and height is 24 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. Piece names are one of `T Z S J L O I`. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
+Coordinates: board width is 10 and height is 40 on every platform. `board[y]` is a 10-bit mask with bit `x` set for an occupied cell at column `x`, row `y`; row `0` is the bottom row and bits 10 and above are zero. The engine evaluates the bottom 24 rows (rows 0..23); rows 24..39 are accepted and ignored by the engine. Piece names are one of `T Z S J L O I`. `hold` is the held piece or `null`. The engine is always allowed to hold (the match rules allow hold every turn, with the standard swap semantics).
 
-`position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=board_width-1` and `position[1]` in `0..=board_height-1`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
+`position` is `[x, y]`, two JSON integers giving the absolute board coordinate of the current piece's bounding-box bottom-left corner: `x` is the leftmost occupied column and `y` is the bottommost occupied row. `rotation` is a JSON integer in `0..=3`: `0` is the spawn orientation, `1` is 90 degrees clockwise, `2` is 180 degrees, and `3` is 270 degrees clockwise (90 degrees counterclockwise). All four rotation values are valid for every piece; `O` has the same shape in every rotation. Together with `current`, `position` and `rotation` identify the active piece's absolute cells, and the engine starts its search from that state. `position[0]` must be in `0..=board_width-1` and `position[1]` in `0..=39`; malformed or missing fields return `invalid_request`. `haipa-craft` match simulation sends each piece at its platform spawn position with rotation `0`.
 
-`start_y` is a JSON integer in `2..=board_height-2`, using the same bottom-left absolute coordinate convention: it is the y coordinate of a fresh piece before the bot starts moving for this move and may change from move to move. It is reserved for real-game clients and is currently accepted but ignored by the engine. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`) on every move.
+`start_y` is a JSON integer in `2..=22`, using the same bottom-left absolute coordinate convention: it is the y coordinate of a fresh piece before the bot starts moving for this move and may change from move to move. It is reserved for real-game clients and is currently accepted but ignored by the engine. `haipa-craft` match simulation sends the platform spawn height (`20` on `toj`, `19` on `botris`, `21` on `io`) on every move.
 
 `queue` lists upcoming pieces after `current` and must contain at least one piece. The engine may look ahead through the full supplied queue; there is no protocol-level lookahead cap, so the client controls search depth by the queue length it supplies. `haipa-craft` match simulation supplies six queue pieces (five on `io`); sending a longer queue deepens search and increases runtime.
 

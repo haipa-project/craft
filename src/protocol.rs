@@ -7,7 +7,8 @@ use crate::rules::{Piece, Spin};
 pub const PROTOCOL_NAME: &str = "haipa-engine";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const BOARD_WIDTH: usize = 10;
-pub const BOARD_HEIGHT: usize = 24;
+pub const BOARD_HEIGHT: usize = 40;
+const MAX_SPAWN_Y: usize = 22;
 
 pub const COMMAND_HANDSHAKE: &str = "handshake";
 pub const COMMAND_CONFIGURE: &str = "configure";
@@ -31,7 +32,6 @@ pub struct PlatformInfo {
     pub theta_dim: usize,
     pub default_theta: Vec<f64>,
     pub board_width: usize,
-    pub board_height: usize,
     pub topout_height: Option<usize>,
 }
 
@@ -83,8 +83,8 @@ impl ConfigureParams {
 }
 
 fn validate_board_y(name: &str, value: usize) -> Result<(), String> {
-    if !(2..=BOARD_HEIGHT - 2).contains(&value) {
-        return Err(format!("{name} must be between 2 and {}", BOARD_HEIGHT - 2));
+    if !(2..=MAX_SPAWN_Y).contains(&value) {
+        return Err(format!("{name} must be between 2 and {MAX_SPAWN_Y}"));
     }
     Ok(())
 }
@@ -262,7 +262,7 @@ mod tests {
         .validate()
         .is_err());
         assert!(ConfigureParams {
-            spawn_height: BOARD_HEIGHT - 1,
+            spawn_height: MAX_SPAWN_Y + 1,
             ..valid_configure
         }
         .validate()
@@ -292,7 +292,7 @@ mod tests {
         .validate()
         .is_err());
         assert!(MoveParams {
-            start_y: BOARD_HEIGHT - 1,
+            start_y: MAX_SPAWN_Y + 1,
             ..valid_move.clone()
         }
         .validate()

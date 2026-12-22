@@ -115,16 +115,12 @@ impl EngineClient {
                     binary.display()
                 );
             }
-            if info.board_width != crate::protocol::BOARD_WIDTH
-                || info.board_height != crate::protocol::BOARD_HEIGHT
-            {
+            if info.board_width != crate::protocol::BOARD_WIDTH {
                 bail!(
-                    "engine {} platform {platform} reports board {}x{}, expected {}x{}",
+                    "engine {} platform {platform} reports board width {}, expected {}",
                     binary.display(),
                     info.board_width,
-                    info.board_height,
-                    crate::protocol::BOARD_WIDTH,
-                    crate::protocol::BOARD_HEIGHT
+                    crate::protocol::BOARD_WIDTH
                 );
             }
         }
