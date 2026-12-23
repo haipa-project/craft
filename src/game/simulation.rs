@@ -136,16 +136,9 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             self.stats.dead = true;
             return Ok(0);
         }
-        let clear = self
-            .board
-            .place_cells(movement.piece, &movement.cells)
-            .map_err(|reason| {
-                MatchError::Invalid(format!(
-                    "engine returned an invalid {} placement {:?}: {reason}",
-                    movement.piece.name(),
-                    movement.cells
-                ))
-            })?;
+        let Some(clear) = self.apply_placement(movement.piece, &movement.cells) else {
+            return Ok(0);
+        };
         self.stream.consume(movement.hold);
         let perfect_clear = self.board.is_empty();
         let outcome = R::resolve_turn(
@@ -164,6 +157,20 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             self.stats.dead = true;
         }
         Ok(outcome.outgoing)
+    }
+
+    fn apply_placement(&mut self, piece: Piece, cells: &[[i32; 2]]) -> Option<usize> {
+        match self.board.place_cells(piece, cells) {
+            Ok(clear) => Some(clear),
+            Err(reason) => {
+                eprintln!(
+                    "warning: engine returned an invalid {} placement {cells:?}: {reason}; marking player dead",
+                    piece.name()
+                );
+                self.stats.dead = true;
+                None
+            }
+        }
     }
 
     fn receive(&mut self, attack: u64) {
@@ -348,6 +355,23 @@ mod tests {
         stream.consume(true);
         assert_eq!(stream.hold, Some(initial[3]));
         assert_eq!(stream.next[0], initial[4]);
+    }
+
+    #[test]
+    fn invalid_placement_warns_and_marks_player_dead() {
+        let mut player = PlayerRuntime::<TojRules>::new(3);
+        let invalid = [[0, 0], [1, 0], [2, 0], [3, 0]];
+        assert_eq!(player.apply_placement(Piece::T, &invalid), None);
+        assert!(player.stats.dead);
+        assert!(player.board.is_empty());
+
+        let mut player = PlayerRuntime::<TojRules>::new(3);
+        let cells = [[0, 0], [1, 0], [2, 0], [1, 1]];
+        assert_eq!(player.apply_placement(Piece::T, &cells), Some(0));
+        assert!(!player.stats.dead);
+        assert_eq!(player.apply_placement(Piece::T, &cells), None);
+        assert!(player.stats.dead);
+        assert_eq!(player.board.highest_y(), Some(1));
     }
 
     #[test]
