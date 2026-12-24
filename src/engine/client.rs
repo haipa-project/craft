@@ -153,6 +153,11 @@ impl EngineClient {
     pub fn move_piece(&mut self, params: &MoveParams) -> Result<Option<Move>> {
         params.validate().map_err(anyhow::Error::msg)?;
         let result: MoveResult = self.call(COMMAND_MOVE, params)?;
+        if let Some(movement) = &result.movement {
+            if movement.hold && !params.can_hold {
+                bail!("engine returned hold=true while can_hold=false");
+            }
+        }
         Ok(result.movement)
     }
 

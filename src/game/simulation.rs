@@ -110,6 +110,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             start_y: R::SPAWN_HEIGHT,
             queue,
             hold: self.stream.hold,
+            can_hold: true,
             state: R::engine_state(&self.battle),
         };
         let movement = engine.move_piece(&params).map_err(MatchError::Engine)?;

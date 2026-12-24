@@ -132,6 +132,7 @@ pub struct MoveParams {
     pub start_y: usize,
     pub queue: Vec<Piece>,
     pub hold: Option<Piece>,
+    pub can_hold: bool,
     pub state: Value,
 }
 
@@ -229,6 +230,7 @@ mod tests {
             start_y: 20,
             queue: vec![Piece::I],
             hold: Some(Piece::L),
+            can_hold: true,
             state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
         };
         let value = serde_json::to_value(&params).unwrap();
@@ -236,6 +238,7 @@ mod tests {
         assert_eq!(value["position"], serde_json::json!([3, 20]));
         assert_eq!(value["rotation"], 1);
         assert_eq!(value["start_y"], 20);
+        assert_eq!(value["can_hold"], true);
         let decoded: MoveParams = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, params);
     }
@@ -270,6 +273,7 @@ mod tests {
             start_y: 20,
             queue: vec![Piece::I],
             hold: None,
+            can_hold: true,
             state: Value::Null,
         };
         assert!(valid_move.validate().is_ok());

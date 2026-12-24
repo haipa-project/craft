@@ -57,6 +57,7 @@ fn move_requires_configure_on_connection() {
         start_y: 20,
         queue: vec![Piece::I, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L],
         hold: None,
+        can_hold: true,
         state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
     };
     let error = client
@@ -88,6 +89,49 @@ fn move_requires_configure_on_connection() {
             "start_y {start_y} must be accepted"
         );
     }
+}
+
+#[test]
+fn can_hold_false_forbids_hold() {
+    let Some(binary) = engine_binary() else {
+        return;
+    };
+    let handshake = probe_engine(&binary).expect("engine probe");
+    let info = handshake.platform(Platform::Io).unwrap();
+    let mut client = EngineClient::spawn(&binary).expect("engine handshake");
+    client
+        .configure(&ConfigureParams {
+            platform: Platform::Io,
+            theta: info.default_theta.clone(),
+            spawn_height: 21,
+            options: SeatOptions { budget: 200 },
+        })
+        .expect("configure seat");
+    let params = MoveParams {
+        board: vec![0; haipa_craft::protocol::BOARD_HEIGHT],
+        current: Piece::T,
+        position: [3, 21],
+        rotation: 0,
+        start_y: 21,
+        queue: vec![Piece::I, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L],
+        hold: Some(Piece::L),
+        can_hold: true,
+        state: serde_json::json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0}),
+    };
+    let allowed = client
+        .move_piece(&params)
+        .expect("move with can_hold")
+        .expect("placement");
+    assert!(allowed.hold, "can_hold=true must allow the engine to hold");
+    let locked = client
+        .move_piece(&MoveParams {
+            can_hold: false,
+            ..params
+        })
+        .expect("move without can_hold")
+        .expect("placement");
+    assert!(!locked.hold, "can_hold=false must forbid holding");
+    assert_eq!(locked.piece, Piece::T);
 }
 
 #[test]
