@@ -76,6 +76,7 @@ struct PlayerRuntime<R: PlatformRules> {
     garbage_rng: Mt19937_64,
     battle: R::Battle,
     stats: PlayerResult,
+    last_clear: usize,
 }
 
 impl<R: PlatformRules> PlayerRuntime<R> {
@@ -88,7 +89,15 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             garbage_rng: Mt19937_64::new(mixed_seed(seed, 1)),
             battle: R::Battle::default(),
             stats: PlayerResult::default(),
+            last_clear: 0,
         }
+    }
+
+    fn spawn_position(&self, piece: Piece) -> [i32; 2] {
+        [
+            spawn_x(piece, BOARD_WIDTH),
+            R::spawn_y(&self.board, piece, self.last_clear) as i32,
+        ]
     }
 
     fn take_move(
@@ -105,7 +114,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         let params = MoveParams {
             board: self.board.rows().to_vec(),
             current,
-            position: [spawn_x(current, BOARD_WIDTH), R::SPAWN_HEIGHT as i32],
+            position: self.spawn_position(current),
             rotation: 0,
             start_y: R::SPAWN_HEIGHT,
             queue,
@@ -140,6 +149,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         let Some(clear) = self.apply_placement(movement.piece, &movement.cells) else {
             return Ok(0);
         };
+        self.last_clear = clear;
         self.stream.consume(movement.hold);
         let perfect_clear = self.board.is_empty();
         let outcome = R::resolve_turn(
@@ -373,6 +383,23 @@ mod tests {
         assert_eq!(player.apply_placement(Piece::T, &cells), None);
         assert!(player.stats.dead);
         assert_eq!(player.board.highest_y(), Some(1));
+    }
+
+    #[test]
+    fn spawn_position_applies_io_clutch_after_a_clear() {
+        let mut player = PlayerRuntime::<IoRules>::new(7);
+        let mut rows = player.board.rows();
+        rows[21] = 1 << 3;
+        player.board = Board::from_rows(&rows);
+        assert_eq!(player.spawn_position(Piece::T), [3, 21]);
+        player.last_clear = 1;
+        assert_eq!(player.spawn_position(Piece::T), [3, 22]);
+        let mut toj = PlayerRuntime::<TojRules>::new(7);
+        let mut rows = toj.board.rows();
+        rows[20] = 1 << 3;
+        toj.board = Board::from_rows(&rows);
+        toj.last_clear = 1;
+        assert_eq!(toj.spawn_position(Piece::T), [3, 20]);
     }
 
     #[test]

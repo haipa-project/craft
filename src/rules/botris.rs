@@ -270,6 +270,10 @@ impl PlatformRules for BotrisRules {
         rng_make_bag(rng)
     }
 
+    fn spawn_y(_board: &Board, _piece: Piece, _previous_clear: usize) -> usize {
+        Self::SPAWN_HEIGHT
+    }
+
     fn topout(cells: &[[i32; 2]]) -> bool {
         topout(cells)
     }

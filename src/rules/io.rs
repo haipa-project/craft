@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::platform::Platform;
-use crate::rules::board::{Board, BOARD_WIDTH, VISIBLE_HEIGHT};
-use crate::rules::piece::{Piece, Spin};
+use crate::rules::board::{Board, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
+use crate::rules::piece::{spawn_cells, spawn_x, Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, Mt19937_64};
 use crate::rules::{PlatformRules, TurnOutcome};
 
@@ -337,6 +337,32 @@ pub fn topout(_cells: &[[i32; 2]]) -> bool {
     false
 }
 
+const FIELD_HEIGHT: usize = 24;
+
+fn spawn_collides(board: &Board, piece: Piece, x: i32, y: usize) -> bool {
+    spawn_cells(piece).iter().any(|&(dx, dy)| {
+        let cell_x = x + dx;
+        let cell_y = y as i32 + dy;
+        cell_x < 0
+            || cell_x >= BOARD_WIDTH as i32
+            || cell_y < 0
+            || cell_y >= FIELD_HEIGHT as i32
+            || board.cell(cell_x as usize, cell_y as usize) != CELL_EMPTY
+    })
+}
+
+pub fn spawn_y(board: &Board, piece: Piece, previous_clear: usize) -> usize {
+    let mut y = IoRules::SPAWN_HEIGHT;
+    if previous_clear == 0 {
+        return y;
+    }
+    let x = spawn_x(piece, BOARD_WIDTH);
+    while y < FIELD_HEIGHT && spawn_collides(board, piece, x, y) {
+        y += 1;
+    }
+    y
+}
+
 impl PlatformRules for IoRules {
     type Battle = IoBattle;
     const PLATFORM: Platform = Platform::Io;
@@ -348,6 +374,10 @@ impl PlatformRules for IoRules {
 
     fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7] {
         rng_make_bag(rng)
+    }
+
+    fn spawn_y(board: &Board, piece: Piece, previous_clear: usize) -> usize {
+        spawn_y(board, piece, previous_clear)
     }
 
     fn topout(cells: &[[i32; 2]]) -> bool {
@@ -390,6 +420,26 @@ mod tests {
 
     fn garbage(amount: u8, delay: u8) -> IoGarbage {
         IoGarbage { amount, delay }
+    }
+
+    #[test]
+    fn clutch_spawn_y_raises_only_after_a_clear() {
+        let mut rows = [0u16; BOARD_HEIGHT];
+        rows[21] = 1 << 3;
+        let board = Board::from_rows(&rows);
+        assert_eq!(spawn_y(&board, Piece::T, 0), 21);
+        assert_eq!(spawn_y(&board, Piece::T, 1), 22);
+        assert_eq!(spawn_y(&Board::new(), Piece::T, 1), 21);
+    }
+
+    #[test]
+    fn clutch_spawn_y_caps_at_the_engine_field_height() {
+        let mut rows = [0u16; BOARD_HEIGHT];
+        for row in &mut rows[16..24] {
+            *row = 1 << 3;
+        }
+        let board = Board::from_rows(&rows);
+        assert_eq!(spawn_y(&board, Piece::T, 1), 24);
     }
 
     #[test]

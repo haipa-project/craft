@@ -103,6 +103,16 @@ pub fn piece_cells(piece: Piece) -> &'static [(u8, u8)] {
     }
 }
 
+pub fn spawn_cells(piece: Piece) -> [(i32, i32); 4] {
+    let cells = piece_cells(piece);
+    let height = cells.iter().map(|&(_, y)| y).max().unwrap_or(0) + 1;
+    let mut result = [(0, 0); 4];
+    for (index, &(x, y)) in cells.iter().enumerate() {
+        result[index] = (i32::from(x), i32::from(height - 1 - y));
+    }
+    result
+}
+
 pub fn spawn_x(piece: Piece, board_width: usize) -> i32 {
     let width = piece_cells(piece)
         .iter()
@@ -185,6 +195,31 @@ mod tests {
             assert_eq!(spawn_x(piece, 10), 3, "{piece:?}");
         }
         assert_eq!(spawn_x(Piece::O, 10), 4);
+    }
+
+    #[test]
+    fn spawn_cells_use_upright_board_orientation() {
+        let mut t = spawn_cells(Piece::T);
+        t.sort_unstable();
+        assert_eq!(t, [(0, 0), (1, 0), (1, 1), (2, 0)]);
+        let mut s = spawn_cells(Piece::S);
+        s.sort_unstable();
+        assert_eq!(s, [(0, 0), (1, 0), (1, 1), (2, 1)]);
+        let mut z = spawn_cells(Piece::Z);
+        z.sort_unstable();
+        assert_eq!(z, [(0, 1), (1, 0), (1, 1), (2, 0)]);
+        let mut j = spawn_cells(Piece::J);
+        j.sort_unstable();
+        assert_eq!(j, [(0, 0), (0, 1), (1, 0), (2, 0)]);
+        let mut l = spawn_cells(Piece::L);
+        l.sort_unstable();
+        assert_eq!(l, [(0, 0), (1, 0), (2, 0), (2, 1)]);
+        let mut o = spawn_cells(Piece::O);
+        o.sort_unstable();
+        assert_eq!(o, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+        let mut i = spawn_cells(Piece::I);
+        i.sort_unstable();
+        assert_eq!(i, [(0, 0), (1, 0), (2, 0), (3, 0)]);
     }
 
     #[test]

@@ -8,7 +8,7 @@ pub mod toj;
 pub use board::{Board, Cell, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE, VISIBLE_HEIGHT};
 pub use botris::{BotrisAttack, BotrisBattle, BotrisGarbage, BotrisGarbageQueue, BotrisRules};
 pub use io::{IoAttack, IoBattle, IoConfig, IoGarbage, IoGarbageQueue, IoRules, Season};
-pub use piece::{piece_cells, piece_shape_valid, spawn_x, Piece, Spin};
+pub use piece::{piece_cells, piece_shape_valid, spawn_cells, spawn_x, Piece, Spin};
 pub use rng::{make_bag, mixed_seed, shuffle, uniform_below, uniform_unit, Mt19937_64};
 pub use toj::{TojBattle, TojRules};
 
@@ -34,6 +34,7 @@ pub trait PlatformRules {
     const SPAWN_HEIGHT: usize;
 
     fn make_bag(rng: &mut Mt19937_64) -> [Piece; 7];
+    fn spawn_y(board: &Board, piece: Piece, previous_clear: usize) -> usize;
     fn topout(cells: &[[i32; 2]]) -> bool;
     fn resolve_turn(
         battle: &mut Self::Battle,
@@ -108,6 +109,17 @@ mod tests {
         assert!(TojRules::topout(&high));
         assert!(!BotrisRules::topout(&high));
         assert!(!IoRules::topout(&high));
+    }
+
+    #[test]
+    fn trait_spawn_y_defaults_to_platform_height_without_io_clutch() {
+        let mut rows = [0u16; BOARD_HEIGHT];
+        rows[21] = 1 << 3;
+        let board = Board::from_rows(&rows);
+        assert_eq!(TojRules::spawn_y(&board, Piece::T, 1), 20);
+        assert_eq!(BotrisRules::spawn_y(&board, Piece::T, 1), 19);
+        assert_eq!(IoRules::spawn_y(&board, Piece::T, 1), 22);
+        assert_eq!(IoRules::spawn_y(&board, Piece::T, 0), 21);
     }
 
     #[test]
