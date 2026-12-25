@@ -190,6 +190,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
 
     fn snapshot(&self) -> PlayerSnapshot {
         let (combo, b2b, under_attack) = R::display_counters(&self.battle);
+        let garbage = R::garbage_meter(&self.battle);
         let current = self.stream.next.first().copied().unwrap_or(Piece::T);
         let next = self.stream.next.iter().skip(1).take(5).copied().collect();
         PlayerSnapshot {
@@ -200,6 +201,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             combo,
             b2b,
             under_attack,
+            garbage,
             attack: self.stats.attack,
             raw_attack: self.stats.raw_attack,
             clear: self.stats.clear,
@@ -411,5 +413,28 @@ mod tests {
         assert!(snapshot.hold.is_some());
         assert!(snapshot.next.len() >= 4);
         assert_eq!(snapshot.moves, 0);
+    }
+
+    #[test]
+    fn snapshot_carries_garbage_meter() {
+        use crate::rules::GarbageMeter;
+
+        let mut player = PlayerRuntime::<IoRules>::new(7);
+        player.receive(3);
+        assert_eq!(
+            player.snapshot().garbage,
+            GarbageMeter {
+                active: 0,
+                pending: 3
+            }
+        );
+        player.battle.under_attack.tick();
+        assert_eq!(
+            player.snapshot().garbage,
+            GarbageMeter {
+                active: 3,
+                pending: 0
+            }
+        );
     }
 }

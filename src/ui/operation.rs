@@ -1205,6 +1205,10 @@ mod tests {
             combo: 1,
             b2b: 0,
             under_attack: 2,
+            garbage: crate::rules::GarbageMeter {
+                active: 2,
+                pending: 0,
+            },
             attack: 10,
             raw_attack: 12,
             clear: 2,
@@ -1219,6 +1223,7 @@ mod tests {
             combo: 0,
             b2b: 0,
             under_attack: 0,
+            garbage: crate::rules::GarbageMeter::default(),
             attack: 8,
             raw_attack: 8,
             clear: 1,

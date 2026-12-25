@@ -4,7 +4,7 @@ use crate::platform::Platform;
 use crate::rules::board::{Board, BOARD_WIDTH, VISIBLE_HEIGHT};
 use crate::rules::piece::{Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, uniform_unit, Mt19937_64};
-use crate::rules::{PlatformRules, TurnOutcome};
+use crate::rules::{GarbageMeter, PlatformRules, TurnOutcome};
 
 pub const COMBO_TABLE: [i32; 10] = [0, 0, 1, 1, 1, 2, 2, 3, 3, 4];
 pub const ATTACK_TABLE: [i32; 9] = [0, 1, 2, 4, 4, 2, 6, 10, 1];
@@ -253,6 +253,13 @@ pub fn display_counters(battle: &BotrisBattle) -> (i32, i32, i32) {
     )
 }
 
+pub fn garbage_meter(battle: &BotrisBattle) -> GarbageMeter {
+    GarbageMeter {
+        active: battle.under_attack.lines[0],
+        pending: battle.under_attack.lines[1],
+    }
+}
+
 pub fn topout(_cells: &[[i32; 2]]) -> bool {
     false
 }
@@ -299,6 +306,10 @@ impl PlatformRules for BotrisRules {
 
     fn display_counters(battle: &Self::Battle) -> (i32, i32, i32) {
         display_counters(battle)
+    }
+
+    fn garbage_meter(battle: &Self::Battle) -> GarbageMeter {
+        garbage_meter(battle)
     }
 }
 

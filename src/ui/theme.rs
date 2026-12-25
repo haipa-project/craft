@@ -12,6 +12,8 @@ pub const SUCCESS: Color = Color::Rgb(52, 211, 153);
 pub const WARNING: Color = Color::Rgb(251, 191, 36);
 pub const ERROR: Color = Color::Rgb(248, 113, 113);
 pub const CELL_EMPTY_BG: Color = Color::Rgb(23, 29, 44);
+pub const GARBAGE_ACTIVE: Color = Color::Rgb(239, 68, 68);
+pub const GARBAGE_PENDING: Color = Color::Rgb(127, 29, 29);
 
 const PIECE_T: Color = Color::Rgb(167, 139, 250);
 const PIECE_Z: Color = Color::Rgb(248, 113, 113);
@@ -44,6 +46,16 @@ pub const fn cell_symbol(code: Cell) -> &'static str {
     } else {
         "█"
     }
+}
+
+pub fn garbage_style(active: bool) -> Style {
+    Style::new()
+        .fg(if active {
+            GARBAGE_ACTIVE
+        } else {
+            GARBAGE_PENDING
+        })
+        .bg(CELL_EMPTY_BG)
 }
 
 pub fn cell_style(code: Cell) -> Style {

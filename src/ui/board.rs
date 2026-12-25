@@ -6,7 +6,9 @@ use ratatui::widgets::{Block, Paragraph, Widget};
 use ratatui::Frame;
 
 use crate::live::{MatchSnapshot, PlayerSnapshot};
-use crate::rules::{piece_cells, Board, Piece, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
+use crate::rules::{
+    piece_cells, Board, GarbageMeter, Piece, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT,
+};
 use crate::ui::theme;
 
 const GRID_WIDTH: u16 = 20;
@@ -138,10 +140,22 @@ impl Widget for PlayerPanel<'_> {
                 );
             }
             render_grid(buf, grid_area, &self.player.board);
+            render_garbage_bar(
+                buf,
+                Rect::new(separator_left, inner.y, 1, inner.height),
+                &self.player.garbage,
+            );
             render_hold_column(buf, hold_area, self.player);
             render_next_column(buf, next_area, self.player);
         } else if inner.width >= GRID_WIDTH {
             let grid_x = inner.x + (inner.width - GRID_WIDTH) / 2;
+            if grid_x > inner.x {
+                render_garbage_bar(
+                    buf,
+                    Rect::new(grid_x - 1, inner.y, 1, inner.height),
+                    &self.player.garbage,
+                );
+            }
             render_grid(
                 buf,
                 Rect::new(grid_x, inner.y, GRID_WIDTH, inner.height),
@@ -276,6 +290,27 @@ fn render_grid(buf: &mut Buffer, area: Rect, board: &Board) {
                 }
             }
         }
+    }
+}
+
+fn render_garbage_bar(buf: &mut Buffer, area: Rect, garbage: &GarbageMeter) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rows = area.height;
+    let active = garbage.active.clamp(0, rows as i32) as u16;
+    let pending = garbage.pending.clamp(0, (rows - active) as i32) as u16;
+    for offset in 0..active {
+        put_garbage_block(buf, area.x, area.y + rows - 1 - offset, true);
+    }
+    for offset in 0..pending {
+        put_garbage_block(buf, area.x, area.y + rows - 1 - active - offset, false);
+    }
+}
+
+fn put_garbage_block(buf: &mut Buffer, x: u16, y: u16, active: bool) {
+    if let Some(cell) = buf.cell_mut((x, y)) {
+        cell.set_symbol("█").set_style(theme::garbage_style(active));
     }
 }
 
@@ -437,6 +472,7 @@ mod tests {
             combo: 1,
             b2b: 2,
             under_attack: 0,
+            garbage: GarbageMeter::default(),
             attack: 12,
             raw_attack: 20,
             clear: 3,
@@ -616,6 +652,62 @@ mod tests {
         let empty = &buffer[(grid_x + 16, grid_y + (VISIBLE_HEIGHT as u16 - 6))];
         assert_eq!(empty.symbol(), " ");
         assert_eq!(empty.bg, theme::CELL_EMPTY_BG);
+    }
+
+    #[test]
+    fn garbage_bar_fills_from_bottom_with_active_above_pending() {
+        let mut player = player_with(Board::new(), Piece::T, None, Vec::new());
+        player.garbage = GarbageMeter {
+            active: 2,
+            pending: 3,
+        };
+        let buffer = render_buffer(PLAYER_PANEL_WIDTH, PLAYER_PANEL_HEIGHT, |frame| {
+            render_player(frame, frame.area(), &player, "garbage");
+        });
+        let bar_x = 1 + HOLD_WIDTH;
+        let bottom = 1 + VISIBLE_HEIGHT as u16 - 1;
+        for row in 0..2 {
+            let cell = &buffer[(bar_x, bottom - row)];
+            assert_eq!(cell.symbol(), "█");
+            assert_eq!(cell.fg, theme::GARBAGE_ACTIVE);
+        }
+        for row in 2..5 {
+            let cell = &buffer[(bar_x, bottom - row)];
+            assert_eq!(cell.symbol(), "█");
+            assert_eq!(cell.fg, theme::GARBAGE_PENDING);
+        }
+        let above = &buffer[(bar_x, bottom - 5)];
+        assert_eq!(above.symbol(), "│");
+    }
+
+    #[test]
+    fn garbage_bar_clamps_active_and_pending_to_panel_height() {
+        let mut player = player_with(Board::new(), Piece::T, None, Vec::new());
+        player.garbage = GarbageMeter {
+            active: 50,
+            pending: 50,
+        };
+        let buffer = render_buffer(PLAYER_PANEL_WIDTH, PLAYER_PANEL_HEIGHT, |frame| {
+            render_player(frame, frame.area(), &player, "garbage");
+        });
+        let bar_x = 1 + HOLD_WIDTH;
+        for y in 1..=VISIBLE_HEIGHT as u16 {
+            let cell = &buffer[(bar_x, y)];
+            assert_eq!(cell.symbol(), "█");
+            assert_eq!(cell.fg, theme::GARBAGE_ACTIVE);
+        }
+        player.garbage = GarbageMeter {
+            active: 0,
+            pending: 50,
+        };
+        let buffer = render_buffer(PLAYER_PANEL_WIDTH, PLAYER_PANEL_HEIGHT, |frame| {
+            render_player(frame, frame.area(), &player, "garbage");
+        });
+        for y in 1..=VISIBLE_HEIGHT as u16 {
+            let cell = &buffer[(bar_x, y)];
+            assert_eq!(cell.symbol(), "█");
+            assert_eq!(cell.fg, theme::GARBAGE_PENDING);
+        }
     }
 
     #[test]

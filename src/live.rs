@@ -1,5 +1,5 @@
 use crate::platform::Platform;
-use crate::rules::{Board, Piece};
+use crate::rules::{Board, GarbageMeter, Piece};
 
 #[derive(Clone, Debug)]
 pub struct PlayerSnapshot {
@@ -10,6 +10,7 @@ pub struct PlayerSnapshot {
     pub combo: i32,
     pub b2b: i32,
     pub under_attack: i32,
+    pub garbage: GarbageMeter,
     pub attack: u64,
     pub raw_attack: u64,
     pub clear: u64,

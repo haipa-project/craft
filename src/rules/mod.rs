@@ -24,6 +24,12 @@ pub struct TurnOutcome {
     pub dead: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GarbageMeter {
+    pub active: i32,
+    pub pending: i32,
+}
+
 pub trait PlatformRules {
     type Battle: Clone + Default + Send;
     const PLATFORM: Platform;
@@ -47,6 +53,7 @@ pub trait PlatformRules {
     fn receive(battle: &mut Self::Battle, attack: u64);
     fn engine_state(battle: &Self::Battle) -> Value;
     fn display_counters(battle: &Self::Battle) -> (i32, i32, i32);
+    fn garbage_meter(battle: &Self::Battle) -> GarbageMeter;
 }
 
 #[cfg(test)]
@@ -167,6 +174,47 @@ mod tests {
         assert_eq!(
             IoRules::engine_state(&io)["garbage"],
             json!([{"amount": 0, "delay": 1}, {"amount": 3, "delay": 1}])
+        );
+    }
+
+    #[test]
+    fn trait_garbage_meter_distinguishes_active_and_pending() {
+        let mut toj = TojBattle::default();
+        TojRules::receive(&mut toj, 4);
+        assert_eq!(
+            TojRules::garbage_meter(&toj),
+            GarbageMeter {
+                active: 4,
+                pending: 0
+            }
+        );
+
+        let mut botris = BotrisBattle::default();
+        botris.under_attack.lines = [2, 5];
+        assert_eq!(
+            BotrisRules::garbage_meter(&botris),
+            GarbageMeter {
+                active: 2,
+                pending: 5
+            }
+        );
+
+        let mut io = IoBattle::default();
+        IoRules::receive(&mut io, 3);
+        assert_eq!(
+            IoRules::garbage_meter(&io),
+            GarbageMeter {
+                active: 0,
+                pending: 3
+            }
+        );
+        io.under_attack.tick();
+        assert_eq!(
+            IoRules::garbage_meter(&io),
+            GarbageMeter {
+                active: 3,
+                pending: 0
+            }
         );
     }
 }

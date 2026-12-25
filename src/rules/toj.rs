@@ -6,7 +6,7 @@ use crate::platform::Platform;
 use crate::rules::board::{Board, BOARD_WIDTH, VISIBLE_HEIGHT};
 use crate::rules::piece::{Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, Mt19937_64};
-use crate::rules::{PlatformRules, TurnOutcome};
+use crate::rules::{GarbageMeter, PlatformRules, TurnOutcome};
 
 pub const COMBO_TABLE: [i32; 10] = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4];
 pub const TOPOUT_HEIGHT: usize = 20;
@@ -147,6 +147,13 @@ pub fn display_counters(battle: &TojBattle) -> (i32, i32, i32) {
     )
 }
 
+pub fn garbage_meter(battle: &TojBattle) -> GarbageMeter {
+    GarbageMeter {
+        active: pending(&battle.incoming),
+        pending: 0,
+    }
+}
+
 pub fn topout(cells: &[[i32; 2]]) -> bool {
     cells.iter().any(|cell| cell[1] >= TOPOUT_HEIGHT as i32)
 }
@@ -193,6 +200,10 @@ impl PlatformRules for TojRules {
 
     fn display_counters(battle: &Self::Battle) -> (i32, i32, i32) {
         display_counters(battle)
+    }
+
+    fn garbage_meter(battle: &Self::Battle) -> GarbageMeter {
+        garbage_meter(battle)
     }
 }
 

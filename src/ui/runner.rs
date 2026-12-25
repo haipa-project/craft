@@ -403,6 +403,7 @@ mod tests {
             combo: 0,
             b2b: 0,
             under_attack: 0,
+            garbage: crate::rules::GarbageMeter::default(),
             attack: 0,
             raw_attack: 0,
             clear: 0,

@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::board::{Board, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
 use crate::rules::piece::{spawn_cells, spawn_x, Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, Mt19937_64};
-use crate::rules::{PlatformRules, TurnOutcome};
+use crate::rules::{GarbageMeter, PlatformRules, TurnOutcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Season {
@@ -333,6 +333,21 @@ pub fn display_counters(battle: &IoBattle) -> (i32, i32, i32) {
     (battle.combo, battle.b2b, battle.under_attack.sum())
 }
 
+pub fn garbage_meter(battle: &IoBattle) -> GarbageMeter {
+    let mut active = 0;
+    let mut pending = 0;
+    let mut delayed = false;
+    for entry in battle.under_attack.as_slice() {
+        if !delayed && entry.delay == 0 {
+            active += entry.amount as i32;
+        } else {
+            delayed = true;
+            pending += entry.amount as i32;
+        }
+    }
+    GarbageMeter { active, pending }
+}
+
 pub fn topout(_cells: &[[i32; 2]]) -> bool {
     false
 }
@@ -405,6 +420,10 @@ impl PlatformRules for IoRules {
 
     fn display_counters(battle: &Self::Battle) -> (i32, i32, i32) {
         display_counters(battle)
+    }
+
+    fn garbage_meter(battle: &Self::Battle) -> GarbageMeter {
+        garbage_meter(battle)
     }
 }
 
