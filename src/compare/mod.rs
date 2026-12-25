@@ -17,7 +17,7 @@ use crate::game::{
     MatchOptions, MatchResult, Observer, Seat,
 };
 use crate::platform::Platform;
-use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot};
+use crate::progress::{pieces_per_second, reporter_log_sink, Metric, Reporter, Snapshot};
 use crate::theta::validate_theta;
 
 const BOARD_INTERVAL: Duration = Duration::from_millis(33);
@@ -244,6 +244,7 @@ fn run_phase(
         reporter.update(snapshot);
     };
     let callback: &BatchCallback<'_> = &on_update;
+    let log = reporter_log_sink(reporter);
     let batch = match server {
         Some(server) => {
             server.run_batch(jobs, Some(observer.clone()), Some(callback), cancel.clone())
@@ -255,6 +256,7 @@ fn run_phase(
             cancel.clone(),
             Some(observer.clone()),
             Some(callback),
+            Some(log),
         ),
     };
     let results = match batch {

@@ -233,6 +233,7 @@ fn remote_dispatch_matches_local_results() {
         Arc::new(AtomicBool::new(false)),
         None,
         None,
+        None,
     )
     .unwrap();
     let updates = Arc::new(Mutex::new(Vec::new()));
@@ -517,6 +518,7 @@ fn raw_protocol_requeue_and_stop_probe() {
         Arc::new(AtomicBool::new(false)),
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(got, expected);
@@ -595,6 +597,7 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
         Arc::new(AtomicBool::new(false)),
         None,
         None,
+        None,
     )
     .unwrap();
     let updates = Arc::new(Mutex::new(Vec::new()));
@@ -669,6 +672,7 @@ fn local_batch_matches_runner_and_cancel_removes_jobs() {
         &jobs[..1],
         1,
         Arc::new(AtomicBool::new(false)),
+        None,
         None,
         None,
     )
@@ -760,6 +764,7 @@ fn remote_dispatch_uses_secondary_engine_and_budget() {
         std::slice::from_ref(&job),
         1,
         Arc::new(AtomicBool::new(false)),
+        None,
         None,
         None,
     )

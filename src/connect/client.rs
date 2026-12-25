@@ -11,7 +11,7 @@ use anyhow::{anyhow, bail, Result};
 use crate::game::runner::MatchWorker;
 use crate::game::MatchError;
 use crate::platform::Platform;
-use crate::progress::{Metric, Reporter, Snapshot};
+use crate::progress::{reporter_log_sink, Metric, Reporter, Snapshot};
 
 use super::wire::{
     Ack, EmptyParams, HelloParams, Outcome, ProbeReply, RpcClient, RpcError, SubmitParams, WireJob,
@@ -341,6 +341,7 @@ pub(super) fn run_client(config: ClientConfig) -> Result<()> {
             config.address, config.workers, reserve
         ),
     );
+    let log = reporter_log_sink(&config.reporter);
     let mut fingerprints: HashMap<Platform, String> = HashMap::new();
     let mut failures = 0usize;
     loop {
@@ -353,7 +354,7 @@ pub(super) fn run_client(config: ClientConfig) -> Result<()> {
                 failures = 0;
                 let mut engines = Vec::with_capacity(config.workers);
                 for _ in 0..config.workers {
-                    match MatchWorker::spawn_engines(&config.engines) {
+                    match MatchWorker::spawn_engines(&config.engines, Some(Arc::clone(&log))) {
                         Ok(worker) => engines.push(worker),
                         Err(error) => {
                             drop(connections);

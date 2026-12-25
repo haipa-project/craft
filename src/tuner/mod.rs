@@ -20,7 +20,7 @@ use crate::game::{
     BatchCallback, BatchUpdate, EngineBinaries, MatchError, MatchJob, MatchOptions, MatchResult,
 };
 use crate::platform::Platform;
-use crate::progress::{pieces_per_second, Metric, Reporter, Snapshot, Table};
+use crate::progress::{pieces_per_second, reporter_log_sink, Metric, Reporter, Snapshot, Table};
 use crate::theta::{validate_theta, write_theta};
 
 use logic::{
@@ -483,6 +483,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                 config.reporter.update(snapshot);
             };
             let callback: &BatchCallback<'_> = &on_update;
+            let log = reporter_log_sink(&config.reporter);
             match &server {
                 Some(server) => server.run_batch(
                     run_jobs,
@@ -497,6 +498,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                     config.cancel.clone(),
                     Some(observer.clone()),
                     Some(callback),
+                    Some(log),
                 ),
             }
         };

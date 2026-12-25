@@ -18,7 +18,7 @@ use crate::game::{
     Observer,
 };
 use crate::platform::Platform;
-use crate::progress::{ClientInfo, Reporter};
+use crate::progress::{reporter_log_sink, ClientInfo, Reporter};
 use crate::theta::validate_theta;
 
 use super::wire::{
@@ -279,9 +279,10 @@ impl ServerInner {
         listener
             .set_nonblocking(true)
             .context("cannot configure listener")?;
+        let log = reporter_log_sink(&config.reporter);
         let mut workers = Vec::with_capacity(config.local_workers);
         for index in 0..config.local_workers {
-            let worker = MatchWorker::spawn_engines(&config.engines)
+            let worker = MatchWorker::spawn_engines(&config.engines, Some(Arc::clone(&log)))
                 .with_context(|| format!("cannot start local worker {index} engine service"))?;
             workers.push(worker);
         }
@@ -1345,6 +1346,7 @@ mod tests {
             std::slice::from_ref(&job),
             1,
             Arc::new(AtomicBool::new(false)),
+            None,
             None,
             None,
         )

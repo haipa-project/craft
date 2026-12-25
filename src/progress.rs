@@ -179,6 +179,8 @@ impl Snapshot {
     }
 }
 
+pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub trait Reporter: Send + Sync {
     fn update(&self, snapshot: Snapshot);
     fn log(&self, line: &str);
@@ -188,6 +190,11 @@ pub trait Reporter: Send + Sync {
     fn board_control(&self) -> Option<Arc<BoardControl>> {
         None
     }
+}
+
+pub fn reporter_log_sink(reporter: &Arc<dyn Reporter>) -> LogSink {
+    let reporter = Arc::clone(reporter);
+    Arc::new(move |line: &str| reporter.log(line))
 }
 
 pub struct DiscardReporter;

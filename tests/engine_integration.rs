@@ -218,10 +218,19 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
             cancel.clone(),
             None,
             None,
+            None,
         )
         .expect("first batch");
-        let second = run_batch(&binary, std::slice::from_ref(&job), 1, cancel, None, None)
-            .expect("second batch");
+        let second = run_batch(
+            &binary,
+            std::slice::from_ref(&job),
+            1,
+            cancel,
+            None,
+            None,
+            None,
+        )
+        .expect("second batch");
         assert_eq!(
             first, second,
             "{platform} mirror match must be deterministic"
@@ -326,8 +335,16 @@ fn zero_theta_top_edge_placements_are_pinned() {
             ..MatchJob::default()
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let results = run_batch(&binary, std::slice::from_ref(&job), 1, cancel, None, None)
-            .expect("zero theta batch");
+        let results = run_batch(
+            &binary,
+            std::slice::from_ref(&job),
+            1,
+            cancel,
+            None,
+            None,
+            None,
+        )
+        .expect("zero theta batch");
         assert_eq!(
             results[0],
             MatchResult { first, second },

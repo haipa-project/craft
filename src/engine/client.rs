@@ -1,6 +1,9 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -8,6 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::platform::Platform;
+use crate::progress::LogSink;
 use crate::protocol::{
     ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move, MoveParams,
     MoveResult, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE, COMMAND_MOVE,
@@ -32,20 +36,28 @@ pub fn probe_engine(binary: &Path) -> Result<HandshakeResult> {
     Ok(client.handshake().clone())
 }
 
+const STDERR_TAIL_LINES: usize = 8;
+
 pub struct EngineClient {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     binary: PathBuf,
     handshake: HandshakeResult,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    stderr_thread: Option<JoinHandle<()>>,
 }
 
 impl EngineClient {
     pub fn spawn(binary: &Path) -> Result<Self> {
+        Self::spawn_with_log(binary, None)
+    }
+
+    pub fn spawn_with_log(binary: &Path, log: Option<LogSink>) -> Result<Self> {
         let mut child = Command::new(binary)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| {
                 format!(
@@ -55,11 +67,42 @@ impl EngineClient {
             })?;
         let stdin = child.stdin.take().context("engine stdin was not piped")?;
         let stdout = child.stdout.take().context("engine stdout was not piped")?;
+        let stderr = child.stderr.take().context("engine stderr was not piped")?;
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let tail = Arc::clone(&stderr_tail);
+        let binary_label = binary.display().to_string();
+        let stderr_thread = thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    continue;
+                }
+                {
+                    let mut tail = tail.lock().expect("engine stderr tail poisoned");
+                    if tail.len() == STDERR_TAIL_LINES {
+                        tail.pop_front();
+                    }
+                    tail.push_back(trimmed.to_string());
+                }
+                if let Some(log) = &log {
+                    log(&format!("engine {binary_label}: {trimmed}"));
+                }
+            }
+        });
         let mut client = Self {
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
             binary: binary.to_path_buf(),
+            stderr_tail,
+            stderr_thread: Some(stderr_thread),
             handshake: HandshakeResult {
                 protocol: String::new(),
                 version: 0,
@@ -163,7 +206,23 @@ impl EngineClient {
 
     fn call<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
         self.call_raw(command, data)
+            .map_err(|error| {
+                let tail = self.stderr_tail();
+                if tail.is_empty() {
+                    error
+                } else {
+                    error.context(format!("engine stderr: {tail}"))
+                }
+            })
             .with_context(|| format!("engine {} command {command}", self.binary.display()))
+    }
+
+    fn stderr_tail(&self) -> String {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .expect("engine stderr tail poisoned");
+        tail.iter().cloned().collect::<Vec<_>>().join(" | ")
     }
 
     fn call_raw<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
@@ -221,6 +280,9 @@ impl Drop for EngineClient {
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(thread) = self.stderr_thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -273,6 +335,30 @@ mod tests {
         assert!(
             rendered.contains("contains both data and error"),
             "{rendered}"
+        );
+    }
+
+    #[test]
+    fn engine_stderr_is_forwarded_to_the_log_sink() {
+        let (_dir, path) = script_engine(
+            "echo 'engine diagnostic' >&2\nprintf '%s\\n' '{\"error\":{\"code\":\"internal_error\",\"message\":\"boom\"}}'",
+        );
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink_lines = Arc::clone(&lines);
+        let sink: LogSink = Arc::new(move |line| {
+            sink_lines
+                .lock()
+                .expect("stderr sink poisoned")
+                .push(line.to_string());
+        });
+        let error = EngineClient::spawn_with_log(&path, Some(sink))
+            .err()
+            .expect("spawn must fail");
+        assert!(format!("{error:#}").contains("internal_error"));
+        let lines = lines.lock().expect("stderr sink poisoned");
+        assert!(
+            lines.iter().any(|line| line.contains("engine diagnostic")),
+            "{lines:?}"
         );
     }
 }

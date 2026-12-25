@@ -5,6 +5,7 @@ use std::thread;
 
 use crate::engine::EngineClient;
 use crate::live::MatchSnapshot;
+use crate::progress::LogSink;
 use crate::protocol::HandshakeResult;
 
 use super::simulation::{execute_job, SnapshotObserver};
@@ -23,22 +24,26 @@ pub struct MatchWorker {
     engines: EngineBinaries,
     primary: Vec<EngineClient>,
     secondary: Vec<EngineClient>,
+    log: Option<LogSink>,
 }
 
 impl MatchWorker {
     pub fn spawn(binary: &Path) -> anyhow::Result<Self> {
-        Self::spawn_engines(&EngineBinaries::single(binary.to_path_buf()))
+        Self::spawn_engines(&EngineBinaries::single(binary.to_path_buf()), None)
     }
 
-    pub fn spawn_engines(engines: &EngineBinaries) -> anyhow::Result<Self> {
+    pub fn spawn_engines(engines: &EngineBinaries, log: Option<LogSink>) -> anyhow::Result<Self> {
         let mut worker = Self {
             engines: engines.clone(),
             primary: Vec::new(),
             secondary: Vec::new(),
+            log,
         };
         worker.ensure_primary(1)?;
         if let Some(binary) = &engines.second {
-            worker.secondary.push(EngineClient::spawn(binary)?);
+            worker
+                .secondary
+                .push(EngineClient::spawn_with_log(binary, worker.log.clone())?);
         }
         Ok(worker)
     }
@@ -52,7 +57,10 @@ impl MatchWorker {
 
     fn ensure_primary(&mut self, count: usize) -> anyhow::Result<()> {
         while self.primary.len() < count {
-            self.primary.push(EngineClient::spawn(&self.engines.first)?);
+            self.primary.push(EngineClient::spawn_with_log(
+                &self.engines.first,
+                self.log.clone(),
+            )?);
         }
         Ok(())
     }
@@ -64,7 +72,8 @@ impl MatchWorker {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("secondary engine binary is not configured"))?;
         while self.secondary.len() < count {
-            self.secondary.push(EngineClient::spawn(binary)?);
+            self.secondary
+                .push(EngineClient::spawn_with_log(binary, self.log.clone())?);
         }
         Ok(())
     }
@@ -106,7 +115,11 @@ impl MatchWorker {
                 (&mut self.secondary[0], &mut self.primary[0])
             }
         };
-        execute_job(first, second, job, cancel, observer)
+        let log = self
+            .log
+            .as_ref()
+            .map(|log| log.as_ref() as &(dyn Fn(&str) + Send + Sync));
+        execute_job(first, second, job, cancel, observer, log)
     }
 
     pub fn run_observation(
@@ -135,6 +148,7 @@ pub fn run_batch<'a>(
     cancel: Arc<AtomicBool>,
     observer: Option<Observer>,
     on_update: Option<&BatchCallback<'a>>,
+    log: Option<LogSink>,
 ) -> Result<Vec<MatchResult>, MatchError> {
     run_batch_engines(
         &EngineBinaries::single(binary.to_path_buf()),
@@ -143,6 +157,7 @@ pub fn run_batch<'a>(
         cancel,
         observer,
         on_update,
+        log,
     )
 }
 
@@ -153,6 +168,7 @@ pub fn run_batch_engines<'a>(
     cancel: Arc<AtomicBool>,
     observer: Option<Observer>,
     on_update: Option<&BatchCallback<'a>>,
+    log: Option<LogSink>,
 ) -> Result<Vec<MatchResult>, MatchError> {
     if jobs.is_empty() {
         return Ok(Vec::new());
@@ -172,7 +188,7 @@ pub fn run_batch_engines<'a>(
     thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
-                let mut worker = match MatchWorker::spawn_engines(engines) {
+                let mut worker = match MatchWorker::spawn_engines(engines, log.clone()) {
                     Ok(worker) => worker,
                     Err(error) => {
                         store_error(&error_slot, MatchError::Engine(error));

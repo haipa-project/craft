@@ -104,6 +104,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         &mut self,
         engine: &mut EngineClient,
         cancel: &AtomicBool,
+        log: Option<&(dyn Fn(&str) + Send + Sync)>,
     ) -> Result<u64, MatchError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
@@ -146,7 +147,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             self.stats.dead = true;
             return Ok(0);
         }
-        let Some(clear) = self.apply_placement(movement.piece, &movement.cells) else {
+        let Some(clear) = self.apply_placement(movement.piece, &movement.cells, log) else {
             return Ok(0);
         };
         self.last_clear = clear;
@@ -170,14 +171,21 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         Ok(outcome.outgoing)
     }
 
-    fn apply_placement(&mut self, piece: Piece, cells: &[[i32; 2]]) -> Option<usize> {
+    fn apply_placement(
+        &mut self,
+        piece: Piece,
+        cells: &[[i32; 2]],
+        log: Option<&(dyn Fn(&str) + Send + Sync)>,
+    ) -> Option<usize> {
         match self.board.place_cells(piece, cells) {
             Ok(clear) => Some(clear),
             Err(reason) => {
-                eprintln!(
-                    "warning: engine returned an invalid {} placement {cells:?}: {reason}; marking player dead",
-                    piece.name()
-                );
+                if let Some(log) = log {
+                    log(&format!(
+                        "warning: engine returned an invalid {} placement {cells:?}: {reason}; marking player dead",
+                        piece.name()
+                    ));
+                }
                 self.stats.dead = true;
                 None
             }
@@ -217,13 +225,18 @@ pub fn execute_job(
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
+    log: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> Result<MatchResult, MatchError> {
     match job.platform {
-        Platform::Toj => play_match::<TojRules>(first_engine, second_engine, job, cancel, observer),
-        Platform::Botris => {
-            play_match::<BotrisRules>(first_engine, second_engine, job, cancel, observer)
+        Platform::Toj => {
+            play_match::<TojRules>(first_engine, second_engine, job, cancel, observer, log)
         }
-        Platform::Io => play_match::<IoRules>(first_engine, second_engine, job, cancel, observer),
+        Platform::Botris => {
+            play_match::<BotrisRules>(first_engine, second_engine, job, cancel, observer, log)
+        }
+        Platform::Io => {
+            play_match::<IoRules>(first_engine, second_engine, job, cancel, observer, log)
+        }
     }
 }
 
@@ -233,6 +246,7 @@ fn play_match<R: PlatformRules>(
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
+    log: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> Result<MatchResult, MatchError> {
     if job.platform != R::PLATFORM {
         return Err(MatchError::Invalid(format!(
@@ -280,7 +294,7 @@ fn play_match<R: PlatformRules>(
         })
         .with_context(|| format!("configuring second {} seat", job.platform))
         .map_err(MatchError::Engine)?;
-    play_turns::<R>(first_engine, second_engine, job, cancel, observer)
+    play_turns::<R>(first_engine, second_engine, job, cancel, observer, log)
 }
 
 fn play_turns<R: PlatformRules>(
@@ -289,6 +303,7 @@ fn play_turns<R: PlatformRules>(
     job: &MatchJob,
     cancel: &AtomicBool,
     observer: Option<SnapshotObserver<'_>>,
+    log: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> Result<MatchResult, MatchError> {
     let mut first = PlayerRuntime::<R>::new(job.seed_first);
     let mut second = PlayerRuntime::<R>::new(job.seed_second);
@@ -300,7 +315,7 @@ fn play_turns<R: PlatformRules>(
         }
         first.stream.fill::<R>(first.lookahead);
         second.stream.fill::<R>(second.lookahead);
-        let first_attack = first.take_move(first_engine, cancel)?;
+        let first_attack = first.take_move(first_engine, cancel, log)?;
         if R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
         }
@@ -308,7 +323,7 @@ fn play_turns<R: PlatformRules>(
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
-        let second_attack = second.take_move(second_engine, cancel)?;
+        let second_attack = second.take_move(second_engine, cancel, log)?;
         first.receive(second_attack);
         if !R::DELIVER_IMMEDIATELY {
             second.receive(first_attack);
@@ -372,19 +387,39 @@ mod tests {
 
     #[test]
     fn invalid_placement_warns_and_marks_player_dead() {
+        let warnings = std::sync::Mutex::new(Vec::new());
+        let log = |line: &str| {
+            warnings
+                .lock()
+                .expect("warnings poisoned")
+                .push(line.to_string())
+        };
         let mut player = PlayerRuntime::<TojRules>::new(3);
         let invalid = [[0, 0], [1, 0], [2, 0], [3, 0]];
-        assert_eq!(player.apply_placement(Piece::T, &invalid), None);
+        assert_eq!(player.apply_placement(Piece::T, &invalid, Some(&log)), None);
         assert!(player.stats.dead);
         assert!(player.board.is_empty());
+        {
+            let warnings = warnings.lock().expect("warnings poisoned");
+            assert_eq!(warnings.len(), 1);
+            assert!(
+                warnings[0].contains("invalid T placement"),
+                "{}",
+                warnings[0]
+            );
+        }
 
         let mut player = PlayerRuntime::<TojRules>::new(3);
         let cells = [[0, 0], [1, 0], [2, 0], [1, 1]];
-        assert_eq!(player.apply_placement(Piece::T, &cells), Some(0));
+        assert_eq!(
+            player.apply_placement(Piece::T, &cells, Some(&log)),
+            Some(0)
+        );
         assert!(!player.stats.dead);
-        assert_eq!(player.apply_placement(Piece::T, &cells), None);
+        assert_eq!(player.apply_placement(Piece::T, &cells, Some(&log)), None);
         assert!(player.stats.dead);
         assert_eq!(player.board.highest_y(), Some(1));
+        assert_eq!(warnings.lock().expect("warnings poisoned").len(), 2);
     }
 
     #[test]
