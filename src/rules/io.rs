@@ -430,7 +430,7 @@ pub fn engine_state(battle: &IoBattle) -> Value {
         "b2b": battle.b2b,
         "garbage": battle.under_attack.as_slice(),
         "multiplier": attack_multiplier(battle.rules.multiplier, battle.pieces.saturating_add(1)),
-        "garbage_height": battle.garbage_height,
+        "garbage_height": battle.garbage_height.clamp(0, 24),
     })
 }
 
@@ -1288,6 +1288,8 @@ mod tests {
                 "garbage_height": 2,
             })
         );
+        battle.garbage_height = 40;
+        assert_eq!(engine_state(&battle)["garbage_height"], 24);
         assert_eq!(display_counters(&battle), (1, 1, 2));
         assert!(engine_state(&battle)["b2b"].is_i64());
         assert!(engine_state(&battle)["combo"].is_i64());
