@@ -12,6 +12,12 @@ pub struct Board {
     cells: [[Cell; BOARD_WIDTH]; BOARD_HEIGHT],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementClear {
+    pub lines: usize,
+    pub cleared_rows: u64,
+}
+
 impl Default for Board {
     fn default() -> Self {
         Self::new()
@@ -71,6 +77,15 @@ impl Board {
     }
 
     pub fn place_cells(&mut self, piece: Piece, cells: &[[i32; 2]]) -> Result<usize, String> {
+        self.place_cells_with_clear(piece, cells)
+            .map(|clear| clear.lines)
+    }
+
+    pub fn place_cells_with_clear(
+        &mut self,
+        piece: Piece,
+        cells: &[[i32; 2]],
+    ) -> Result<PlacementClear, String> {
         if cells.len() != 4 {
             return Err(format!("placement needs 4 cells, got {}", cells.len()));
         }
@@ -98,15 +113,21 @@ impl Board {
                 self.cells[y][x] = piece.code();
             }
         }
-        Ok(self.clear_full_lines())
+        Ok(self.clear_full_lines_with_rows())
     }
 
     pub fn clear_full_lines(&mut self) -> usize {
+        self.clear_full_lines_with_rows().lines
+    }
+
+    fn clear_full_lines_with_rows(&mut self) -> PlacementClear {
         let mut write_y = 0;
         let mut cleared = 0;
+        let mut cleared_rows = 0u64;
         for read_y in 0..BOARD_HEIGHT {
             if self.cells[read_y].iter().all(|cell| *cell != CELL_EMPTY) {
                 cleared += 1;
+                cleared_rows |= 1u64 << read_y;
                 continue;
             }
             if write_y != read_y {
@@ -115,7 +136,10 @@ impl Board {
             write_y += 1;
         }
         self.cells[write_y..].fill([CELL_EMPTY; BOARD_WIDTH]);
-        cleared
+        PlacementClear {
+            lines: cleared,
+            cleared_rows,
+        }
     }
 
     pub fn rise_garbage_line(&mut self, hole: usize) -> bool {

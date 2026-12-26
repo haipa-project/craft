@@ -7,8 +7,8 @@ use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::platform::Platform;
 use crate::protocol::{ConfigureParams, MoveParams, BOARD_WIDTH};
 use crate::rules::{
-    mixed_seed, spawn_x, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
-    TurnOutcome,
+    mixed_seed, spawn_x, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlacementClear,
+    PlatformRules, TojRules, TurnOutcome,
 };
 use crate::theta::validate_theta;
 
@@ -148,9 +148,10 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             self.stats.dead = true;
             return Ok(TurnOutcome::default());
         }
-        let Some(clear) = self.apply_placement(movement.piece, &movement.cells, log) else {
+        let Some(cleared) = self.apply_placement(movement.piece, &movement.cells, log) else {
             return Ok(TurnOutcome::default());
         };
+        let clear = cleared.lines;
         self.last_clear = clear;
         self.stream.consume(movement.hold);
         let perfect_clear = self.board.is_empty();
@@ -158,6 +159,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             &mut self.battle,
             &mut self.board,
             clear,
+            cleared.cleared_rows,
             movement.spin,
             perfect_clear,
             &mut self.garbage_rng,
@@ -177,8 +179,8 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         piece: Piece,
         cells: &[[i32; 2]],
         log: Option<&(dyn Fn(&str) + Send + Sync)>,
-    ) -> Option<usize> {
-        match self.board.place_cells(piece, cells) {
+    ) -> Option<PlacementClear> {
+        match self.board.place_cells_with_clear(piece, cells) {
             Ok(clear) => Some(clear),
             Err(reason) => {
                 if let Some(log) = log {
@@ -424,7 +426,7 @@ mod tests {
         let cells = [[0, 0], [1, 0], [2, 0], [1, 1]];
         assert_eq!(
             player.apply_placement(Piece::T, &cells, Some(&log)),
-            Some(0)
+            Some(PlacementClear::default())
         );
         assert!(!player.stats.dead);
         assert_eq!(player.apply_placement(Piece::T, &cells, Some(&log)), None);

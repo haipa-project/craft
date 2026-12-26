@@ -5,7 +5,10 @@ pub mod piece;
 pub mod rng;
 pub mod toj;
 
-pub use board::{Board, Cell, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE, VISIBLE_HEIGHT};
+pub use board::{
+    Board, Cell, PlacementClear, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, CELL_GARBAGE,
+    VISIBLE_HEIGHT,
+};
 pub use botris::{BotrisAttack, BotrisBattle, BotrisGarbage, BotrisGarbageQueue, BotrisRules};
 pub use io::{IoAttack, IoBattle, IoConfig, IoGarbage, IoGarbageQueue, IoRules, Season};
 pub use piece::{piece_cells, piece_shape_valid, spawn_cells, spawn_x, Piece, Spin};
@@ -66,6 +69,7 @@ pub trait PlatformRules {
         battle: &mut Self::Battle,
         board: &mut Board,
         clear: usize,
+        cleared_rows: u64,
         spin: Spin,
         perfect_clear: bool,
         garbage_rng: &mut Mt19937_64,

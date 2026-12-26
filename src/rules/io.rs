@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::platform::Platform;
-use crate::rules::board::{Board, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
+use crate::rules::board::{Board, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
 use crate::rules::piece::{spawn_cells, spawn_x, Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, Mt19937_64};
 use crate::rules::{GarbageMeter, PlatformRules, TurnOutcome};
@@ -149,6 +149,7 @@ pub struct IoBattle {
     pub rules: IoConfig,
     pub pieces: usize,
     pub raw_attack: u64,
+    pub garbage_height: i32,
 }
 
 pub const MARGIN_TIME_PIECES: usize = 720;
@@ -156,6 +157,24 @@ pub const MARGIN_TIME_INCREASE: f64 = 0.002;
 
 pub fn attack_multiplier(base: f64, pieces: usize) -> f64 {
     base + pieces.saturating_sub(MARGIN_TIME_PIECES) as f64 * MARGIN_TIME_INCREASE
+}
+
+pub fn clears_garbage(cleared_rows: u64, garbage_height: i32) -> bool {
+    if garbage_height <= 0 || cleared_rows == 0 {
+        return false;
+    }
+    let limit = (garbage_height as usize).min(BOARD_HEIGHT);
+    (0..limit).any(|y| cleared_rows & (1u64 << y) != 0)
+}
+
+pub fn cleared_garbage_rows(cleared_rows: u64, garbage_height: i32) -> i32 {
+    if garbage_height <= 0 || cleared_rows == 0 {
+        return 0;
+    }
+    let limit = (garbage_height as usize).min(BOARD_HEIGHT);
+    (0..limit)
+        .filter(|y| cleared_rows & (1u64 << y) != 0)
+        .count() as i32
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -208,6 +227,7 @@ pub fn resolve_attack(
     combo: &mut i32,
     b2b: &mut i32,
     perfect_clear: bool,
+    garbage_clear: bool,
 ) -> IoAttack {
     let mut result = IoAttack::default();
     if lines == 0 {
@@ -217,10 +237,12 @@ pub fn resolve_attack(
     *combo += 1;
     let mut atk = base_attack(lines, spin) as f64;
     let mut surge: i32 = 0;
-    let b2b_move =
-        lines == 4 || spin != Spin::None || (config.season == Season::Season2 && perfect_clear);
-    if b2b_move {
-        *b2b += 1;
+    let mut b2b_gain = i32::from(lines == 4 || spin != Spin::None);
+    if config.season == Season::Season2 && perfect_clear {
+        b2b_gain += 1;
+    }
+    if b2b_gain > 0 {
+        *b2b += b2b_gain;
     } else {
         if config.season == Season::Season2 && *b2b > 4 {
             surge += *b2b - 1;
@@ -250,14 +272,13 @@ pub fn resolve_attack(
     if combo_count > 1 {
         atk = atk.max((1.25 * combo_count as f64).ln_1p());
     }
-    if perfect_clear {
-        atk += if config.season == Season::Season1 {
-            10.0
-        } else {
-            6.0
-        };
+    if perfect_clear && config.season == Season::Season1 {
+        atk += 10.0;
     }
-    let normal = (atk * config.multiplier).floor().max(0.0) as u64;
+    let mut normal = (atk * config.multiplier).floor().max(0.0) as u64;
+    if config.season == Season::Season2 && garbage_clear && (lines == 4 || spin != Spin::None) {
+        normal += 1;
+    }
     let surge_lines = (surge as f64 * config.multiplier).floor().max(0.0) as u64;
     if surge_lines > 0 {
         let split = (surge_lines + 1) / 3;
@@ -272,6 +293,13 @@ pub fn resolve_attack(
         result.packets[result.packet_count] = normal;
         result.packet_count += 1;
     }
+    if config.season == Season::Season2 && perfect_clear {
+        let allclear = (5.0 * config.multiplier).floor().max(0.0) as u64;
+        if allclear > 0 {
+            result.packets[result.packet_count] = allclear;
+            result.packet_count += 1;
+        }
+    }
     for index in 0..result.packet_count {
         result.value += result.packets[index];
     }
@@ -280,6 +308,16 @@ pub fn resolve_attack(
 }
 
 pub fn attack(battle: &mut IoBattle, clear: usize, spin: Spin, perfect_clear: bool) -> IoAttack {
+    attack_with_garbage(battle, clear, spin, perfect_clear, false)
+}
+
+pub fn attack_with_garbage(
+    battle: &mut IoBattle,
+    clear: usize,
+    spin: Spin,
+    perfect_clear: bool,
+    garbage_clear: bool,
+) -> IoAttack {
     battle.pieces += 1;
     let mut config = battle.rules;
     config.multiplier = attack_multiplier(battle.rules.multiplier, battle.pieces);
@@ -290,6 +328,7 @@ pub fn attack(battle: &mut IoBattle, clear: usize, spin: Spin, perfect_clear: bo
         &mut battle.combo,
         &mut battle.b2b,
         perfect_clear,
+        garbage_clear,
     );
     battle.raw_attack = result.raw;
     result
@@ -326,6 +365,7 @@ pub fn apply_garbage(
     rng: &mut Mt19937_64,
 ) -> bool {
     let mut ok = true;
+    let mut risen = 0i32;
     if clear == 0 {
         let (packets, count) = battle
             .under_attack
@@ -337,12 +377,14 @@ pub fn apply_garbage(
                     ok = false;
                     break;
                 }
+                risen += 1;
             }
             if !ok {
                 break;
             }
         }
     }
+    battle.garbage_height += risen;
     battle.under_attack.tick();
     ok
 }
@@ -351,11 +393,15 @@ pub fn resolve_turn(
     battle: &mut IoBattle,
     board: &mut Board,
     clear: usize,
+    cleared_rows: u64,
     spin: Spin,
     perfect_clear: bool,
     garbage_rng: &mut Mt19937_64,
 ) -> TurnOutcome {
-    let result = attack(battle, clear, spin, perfect_clear);
+    let garbage_clear = clears_garbage(cleared_rows, battle.garbage_height);
+    let result = attack_with_garbage(battle, clear, spin, perfect_clear, garbage_clear);
+    let cleared_garbage = cleared_garbage_rows(cleared_rows, battle.garbage_height);
+    battle.garbage_height = (battle.garbage_height - cleared_garbage).max(0);
     let mut outgoing_packets = [0u64; 4];
     let mut outgoing_count = 0usize;
     let mut outgoing = 0u64;
@@ -461,11 +507,20 @@ impl PlatformRules for IoRules {
         battle: &mut Self::Battle,
         board: &mut Board,
         clear: usize,
+        cleared_rows: u64,
         spin: Spin,
         perfect_clear: bool,
         garbage_rng: &mut Mt19937_64,
     ) -> TurnOutcome {
-        resolve_turn(battle, board, clear, spin, perfect_clear, garbage_rng)
+        resolve_turn(
+            battle,
+            board,
+            clear,
+            cleared_rows,
+            spin,
+            perfect_clear,
+            garbage_rng,
+        )
     }
 
     fn receive(battle: &mut Self::Battle, attack: u64) {
@@ -694,7 +749,7 @@ mod tests {
             (1, Spin::None, false, 2, 12, 0),
             (2, Spin::None, false, 4, 13, 0),
             (1, Spin::None, false, 2, 14, 0),
-            (1, Spin::None, true, 8, 15, 1),
+            (1, Spin::None, true, 7, 15, 1),
             (0, Spin::None, false, 0, 0, 1),
         ];
         let mut battle = IoBattle::default();
@@ -784,7 +839,7 @@ mod tests {
         battle.under_attack.push(garbage(4, 0));
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
-        let outcome = resolve_turn(&mut battle, &mut board, 3, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 3, 0, Spin::None, false, &mut rng);
         assert_eq!(outcome.attack, 10);
         assert_eq!(outcome.raw_attack, 10);
         assert_eq!(outcome.outgoing, 6);
@@ -797,13 +852,77 @@ mod tests {
     fn season2_perfect_clear_counts_for_b2b() {
         let mut battle = IoBattle::default();
         let first = attack(&mut battle, 1, Spin::Full, true);
+        assert_eq!(first.packet_count, 2);
+        assert_eq!(&first.packets[..2], &[3, 5]);
         assert_eq!(first.value, 8);
         assert_eq!(battle.combo, 1);
-        assert_eq!(battle.b2b, 1);
-        let second = attack(&mut battle, 1, Spin::Full, true);
-        assert_eq!(second.value, 9);
-        assert_eq!(battle.combo, 2);
         assert_eq!(battle.b2b, 2);
+        let second = attack(&mut battle, 1, Spin::Full, true);
+        assert_eq!(second.packet_count, 2);
+        assert_eq!(&second.packets[..2], &[3, 5]);
+        assert_eq!(second.value, 8);
+        assert_eq!(battle.combo, 2);
+        assert_eq!(battle.b2b, 4);
+
+        let mut battle = IoBattle::default();
+        let single = attack(&mut battle, 1, Spin::None, true);
+        assert_eq!(single.packet_count, 1);
+        assert_eq!(single.packets[0], 5);
+        assert_eq!(single.value, 5);
+        assert_eq!(battle.b2b, 1);
+
+        let mut battle = IoBattle::default();
+        let quad = attack(&mut battle, 4, Spin::None, true);
+        assert_eq!(quad.packet_count, 2);
+        assert_eq!(&quad.packets[..2], &[5, 5]);
+        assert_eq!(quad.value, 10);
+        assert_eq!(battle.b2b, 2);
+    }
+
+    #[test]
+    fn season2_garbage_clear_bonus_and_height() {
+        assert!(clears_garbage(1u64 << 0, 2));
+        assert!(!clears_garbage(1u64 << 2, 2));
+        assert_eq!(
+            cleared_garbage_rows((1u64 << 0) | (1u64 << 1) | (1u64 << 3), 2),
+            2
+        );
+
+        let mut battle = IoBattle::default();
+        let quad = attack_with_garbage(&mut battle, 4, Spin::None, false, true);
+        assert_eq!(quad.packet_count, 1);
+        assert_eq!(quad.value, 5);
+
+        let mut battle = IoBattle {
+            b2b: 1,
+            ..Default::default()
+        };
+        let spin = attack_with_garbage(&mut battle, 1, Spin::Full, false, true);
+        assert_eq!(spin.value, 4);
+
+        let mut battle = IoBattle::default();
+        battle.under_attack.push(garbage(2, 0));
+        let mut board = Board::new();
+        let mut rng = Mt19937_64::new(42);
+        assert!(apply_garbage(&mut battle, &mut board, 0, &mut rng));
+        assert_eq!(battle.garbage_height, 2);
+
+        let mut battle = IoBattle {
+            garbage_height: 3,
+            ..Default::default()
+        };
+        let mut board = Board::new();
+        let outcome = resolve_turn(
+            &mut battle,
+            &mut board,
+            4,
+            0b1111,
+            Spin::None,
+            false,
+            &mut rng,
+        );
+        assert_eq!(outcome.attack, 5);
+        assert_eq!(battle.garbage_height, 0);
     }
 
     #[test]
@@ -884,7 +1003,7 @@ mod tests {
         let mut battle = IoBattle::default();
         battle.rules.multiplier = 1.5;
         let result = attack(&mut battle, 1, Spin::None, true);
-        assert_eq!(result.value, 9);
+        assert_eq!(result.value, 7);
     }
 
     #[test]
@@ -1047,7 +1166,7 @@ mod tests {
         receive(&mut battle, 0);
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
-        let outcome = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
         assert_eq!(
             outcome,
             TurnOutcome {
@@ -1065,7 +1184,7 @@ mod tests {
             &[garbage(2, 0), garbage(0, 0)]
         );
         assert!(board.is_empty());
-        let outcome = resolve_turn(&mut battle, &mut board, 1, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 1, 0, Spin::None, false, &mut rng);
         assert_eq!(
             outcome,
             TurnOutcome {
@@ -1082,7 +1201,7 @@ mod tests {
             &[garbage(2, 0), garbage(0, 0)]
         );
         assert!(board.is_empty());
-        let outcome = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
         assert_eq!(
             outcome,
             TurnOutcome {
@@ -1107,7 +1226,7 @@ mod tests {
         receive(&mut battle, 3);
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
-        let outcome = resolve_turn(&mut battle, &mut board, 4, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
         assert_eq!(outcome.attack, 4);
         assert_eq!(outcome.raw_attack, 4);
         assert_eq!(outcome.outgoing, 0);
@@ -1123,7 +1242,7 @@ mod tests {
         battle.under_attack.push(garbage(2, 1));
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
-        let outcome = resolve_turn(&mut battle, &mut board, 4, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
         assert_eq!(outcome.attack, 4);
         assert_eq!(outcome.raw_attack, 4);
         assert_eq!(outcome.outgoing, 2);
@@ -1139,7 +1258,7 @@ mod tests {
         let mut battle = IoBattle::default();
         battle.under_attack.push(garbage(2, 0));
         let mut rng = rng::Mt19937_64::new(42);
-        let outcome = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);
+        let outcome = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
         assert!(outcome.dead);
         assert_eq!(outcome.attack, 0);
         assert!(battle.under_attack.empty());

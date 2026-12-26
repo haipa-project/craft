@@ -19,7 +19,7 @@ src/rules/         Rust-owned game rules and mechanics
   rng.rs           mt19937_64, mixed_seed, uniform helpers, bag shuffle
   toj.rs           toj attack/combo/b2b, packets, cancel, garbage rise, top-out
   botris.rs        botris attack, two-slot garbage queue, piece-count multiplier, messiness
-  io.rs            tetr.io season 2 attack, margin time multiplier (+0.002/piece above 720), 16-entry garbage queue with delays, tick/rise
+  io.rs            tetr.io season 2 attack (surge packets, perfect-clear allclear packet, garbage-clear bonus via garbage_height), margin time multiplier (+0.002/piece above 720), 16-entry garbage queue with delays, tick/rise
   mod.rs           PlatformRules trait and TurnOutcome
 src/live.rs        live player/match snapshots for board rendering
 src/progress.rs    Reporter trait, snapshots, metrics/tables, PlainReporter/DiscardReporter

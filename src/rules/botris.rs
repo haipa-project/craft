@@ -284,6 +284,7 @@ impl PlatformRules for BotrisRules {
         battle: &mut Self::Battle,
         board: &mut Board,
         clear: usize,
+        _cleared_rows: u64,
         spin: Spin,
         perfect_clear: bool,
         garbage_rng: &mut Mt19937_64,
