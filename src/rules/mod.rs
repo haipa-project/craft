@@ -21,7 +21,27 @@ pub struct TurnOutcome {
     pub attack: u64,
     pub raw_attack: u64,
     pub outgoing: u64,
+    pub outgoing_packets: [u64; 4],
+    pub outgoing_count: usize,
     pub dead: bool,
+}
+
+impl TurnOutcome {
+    pub fn single(attack: u64, raw_attack: u64, outgoing: u64, dead: bool) -> Self {
+        let mut outgoing_packets = [0u64; 4];
+        let outgoing_count = usize::from(outgoing > 0);
+        if outgoing > 0 {
+            outgoing_packets[0] = outgoing;
+        }
+        Self {
+            attack,
+            raw_attack,
+            outgoing,
+            outgoing_packets,
+            outgoing_count,
+            dead,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -123,12 +123,7 @@ pub fn resolve_turn(
     let raw_attack = attack;
     let outgoing = cancel(battle, attack);
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
-    TurnOutcome {
-        attack,
-        raw_attack,
-        outgoing,
-        dead,
-    }
+    TurnOutcome::single(attack, raw_attack, outgoing, dead)
 }
 
 pub fn engine_state(battle: &TojBattle) -> Value {

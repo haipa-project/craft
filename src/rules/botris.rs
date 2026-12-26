@@ -228,12 +228,7 @@ pub fn resolve_turn(
     let result = attack(battle, clear, allspin, perfect_clear);
     let outgoing = cancel(battle, result.value);
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
-    TurnOutcome {
-        attack: result.value,
-        raw_attack: result.raw,
-        outgoing,
-        dead,
-    }
+    TurnOutcome::single(result.value, result.raw, outgoing, dead)
 }
 
 pub fn engine_state(battle: &BotrisBattle) -> Value {
@@ -615,6 +610,8 @@ mod tests {
                 attack: 0,
                 raw_attack: 0,
                 outgoing: 0,
+                outgoing_packets: [0; 4],
+                outgoing_count: 0,
                 dead: false
             }
         );
@@ -627,6 +624,8 @@ mod tests {
                 attack: 0,
                 raw_attack: 0,
                 outgoing: 0,
+                outgoing_packets: [0; 4],
+                outgoing_count: 0,
                 dead: false
             }
         );

@@ -89,23 +89,31 @@ impl IoGarbageQueue {
         }
     }
 
-    pub fn take_damage(&mut self, mut cap: i32) -> i32 {
-        let mut damage = 0;
+    pub fn take_damage_packets(&mut self, mut cap: i32) -> ([u8; Self::QUEUE_MAX], usize) {
+        let mut packets = [0u8; Self::QUEUE_MAX];
+        let mut count = 0usize;
         let mut access = 0usize;
         while access < self.queue.len() && self.queue[access].delay == 0 && cap > 0 {
-            let entry = &mut self.queue[access];
-            if entry.amount as i32 > cap {
-                entry.amount = (entry.amount as i32 - cap) as u8;
-                damage += cap;
-                cap = 0;
+            let amount = self.queue[access].amount as i32;
+            let take = amount.min(cap);
+            if take > 0 {
+                packets[count] = take as u8;
+                count += 1;
+                cap -= take;
+            }
+            if amount > take {
+                self.queue[access].amount = (amount - take) as u8;
             } else {
-                cap -= entry.amount as i32;
-                damage += entry.amount as i32;
                 access += 1;
             }
         }
         self.pop_front(access);
-        damage
+        (packets, count)
+    }
+
+    pub fn take_damage(&mut self, cap: i32) -> i32 {
+        let (packets, count) = self.take_damage_packets(cap);
+        packets[..count].iter().map(|&amount| amount as i32).sum()
     }
 
     pub fn clear(&mut self) {
@@ -154,6 +162,8 @@ pub fn attack_multiplier(base: f64, pieces: usize) -> f64 {
 pub struct IoAttack {
     pub raw: u64,
     pub value: u64,
+    pub packets: [u64; 4],
+    pub packet_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,10 +208,11 @@ pub fn resolve_attack(
     combo: &mut i32,
     b2b: &mut i32,
     perfect_clear: bool,
-) -> i32 {
+) -> IoAttack {
+    let mut result = IoAttack::default();
     if lines == 0 {
         *combo = 0;
-        return 0;
+        return result;
     }
     *combo += 1;
     let mut atk = base_attack(lines, spin) as f64;
@@ -246,23 +257,42 @@ pub fn resolve_attack(
             6.0
         };
     }
-    ((atk + surge as f64) * config.multiplier).floor() as i32
+    let normal = (atk * config.multiplier).floor().max(0.0) as u64;
+    let surge_lines = (surge as f64 * config.multiplier).floor().max(0.0) as u64;
+    if surge_lines > 0 {
+        let split = (surge_lines + 1) / 3;
+        for segment in [split, split, surge_lines - 2 * split] {
+            if segment > 0 {
+                result.packets[result.packet_count] = segment;
+                result.packet_count += 1;
+            }
+        }
+    }
+    if normal > 0 {
+        result.packets[result.packet_count] = normal;
+        result.packet_count += 1;
+    }
+    for index in 0..result.packet_count {
+        result.value += result.packets[index];
+    }
+    result.raw = result.value;
+    result
 }
 
 pub fn attack(battle: &mut IoBattle, clear: usize, spin: Spin, perfect_clear: bool) -> IoAttack {
     battle.pieces += 1;
     let mut config = battle.rules;
     config.multiplier = attack_multiplier(battle.rules.multiplier, battle.pieces);
-    let value = resolve_attack(
+    let result = resolve_attack(
         &config,
         clear,
         spin,
         &mut battle.combo,
         &mut battle.b2b,
         perfect_clear,
-    ) as u64;
-    battle.raw_attack = value;
-    IoAttack { raw: value, value }
+    );
+    battle.raw_attack = result.raw;
+    result
 }
 
 pub fn cancel(battle: &mut IoBattle, value: u64) -> u64 {
@@ -297,11 +327,18 @@ pub fn apply_garbage(
 ) -> bool {
     let mut ok = true;
     if clear == 0 {
-        let lines = rise(battle) as usize;
-        let hole = uniform_below(rng, BOARD_WIDTH as u64) as usize;
-        for _ in 0..lines {
-            if !rise_garbage(board, hole) {
-                ok = false;
+        let (packets, count) = battle
+            .under_attack
+            .take_damage_packets(battle.rules.garbage_cap);
+        for &amount in &packets[..count] {
+            let hole = uniform_below(rng, BOARD_WIDTH as u64) as usize;
+            for _ in 0..amount {
+                if !rise_garbage(board, hole) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
                 break;
             }
         }
@@ -319,12 +356,24 @@ pub fn resolve_turn(
     garbage_rng: &mut Mt19937_64,
 ) -> TurnOutcome {
     let result = attack(battle, clear, spin, perfect_clear);
-    let outgoing = cancel(battle, result.value);
+    let mut outgoing_packets = [0u64; 4];
+    let mut outgoing_count = 0usize;
+    let mut outgoing = 0u64;
+    for index in 0..result.packet_count {
+        let net = cancel(battle, result.packets[index]);
+        if net > 0 {
+            outgoing_packets[outgoing_count] = net;
+            outgoing_count += 1;
+            outgoing += net;
+        }
+    }
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
     TurnOutcome {
         attack: result.value,
         raw_attack: result.raw,
         outgoing,
+        outgoing_packets,
+        outgoing_count,
         dead,
     }
 }
@@ -705,6 +754,46 @@ mod tests {
     }
 
     #[test]
+    fn season2_surge_packets_split_with_normal_attack() {
+        let mut battle = IoBattle::default();
+        for _ in 0..9 {
+            attack(&mut battle, 4, Spin::None, false);
+        }
+        let brk = attack(&mut battle, 3, Spin::None, false);
+        assert_eq!(brk.packet_count, 4);
+        assert_eq!(&brk.packets[..4], &[3, 3, 2, 6]);
+        assert_eq!(brk.value, 14);
+        assert_eq!(brk.raw, 14);
+
+        let mut battle = IoBattle::default();
+        for _ in 0..5 {
+            attack(&mut battle, 4, Spin::None, false);
+        }
+        let brk = attack(&mut battle, 1, Spin::None, false);
+        assert_eq!(brk.packet_count, 4);
+        assert_eq!(&brk.packets[..4], &[1, 1, 2, 1]);
+        assert_eq!(brk.value, 5);
+    }
+
+    #[test]
+    fn resolve_turn_cancels_surge_packets_separately() {
+        let mut battle = IoBattle {
+            b2b: 9,
+            ..Default::default()
+        };
+        battle.under_attack.push(garbage(4, 0));
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        let outcome = resolve_turn(&mut battle, &mut board, 3, Spin::None, false, &mut rng);
+        assert_eq!(outcome.attack, 10);
+        assert_eq!(outcome.raw_attack, 10);
+        assert_eq!(outcome.outgoing, 6);
+        assert_eq!(outcome.outgoing_count, 3);
+        assert_eq!(&outcome.outgoing_packets[..3], &[2, 2, 2]);
+        assert!(battle.under_attack.empty());
+    }
+
+    #[test]
     fn season2_perfect_clear_counts_for_b2b() {
         let mut battle = IoBattle::default();
         let first = attack(&mut battle, 1, Spin::Full, true);
@@ -843,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_garbage_draws_hole_when_no_due_lines() {
+    fn apply_garbage_draws_hole_only_for_due_packets() {
         let mut battle = IoBattle::default();
         receive(&mut battle, 2);
         let mut board = Board::new();
@@ -852,17 +941,17 @@ mod tests {
         assert!(apply_garbage(&mut battle, &mut board, 0, &mut rng));
         assert_eq!(battle.under_attack.as_slice(), &[garbage(2, 0)]);
         assert!(board.is_empty());
-        let _ = rng::uniform_below(&mut reference, BOARD_WIDTH as u64);
-        assert_eq!(rng.clone().next_u64(), reference.next_u64());
+        assert_eq!(rng.clone().next_u64(), reference.clone().next_u64());
+        let hole = uniform_below(&mut reference, BOARD_WIDTH as u64) as usize;
         assert!(apply_garbage(&mut battle, &mut board, 0, &mut rng));
         assert!(battle.under_attack.empty());
         let rows = board.rows();
-        assert_eq!(rows[0], rows_with_hole(8));
-        assert_eq!(rows[1], rows_with_hole(8));
+        assert_eq!(rows[0], rows_with_hole(hole));
+        assert_eq!(rows[1], rows_with_hole(hole));
         for row in &rows[2..BOARD_HEIGHT] {
             assert_eq!(*row, 0);
         }
-        assert_eq!(rng.next_u64(), 13874630024467741450);
+        assert_eq!(rng.next_u64(), reference.next_u64());
     }
 
     #[test]
@@ -873,25 +962,35 @@ mod tests {
         battle.under_attack.push(garbage(4, 1));
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
+        let mut reference = rng::Mt19937_64::new(42);
+        let first_hole = uniform_below(&mut reference, BOARD_WIDTH as u64) as usize;
+        let second_hole = uniform_below(&mut reference, BOARD_WIDTH as u64) as usize;
         assert!(apply_garbage(&mut battle, &mut board, 0, &mut rng));
         assert_eq!(battle.under_attack.as_slice(), &[garbage(4, 0)]);
         let rows = board.rows();
-        for row in &rows[0..5] {
-            assert_eq!(*row, rows_with_hole(6));
+        for row in &rows[0..3] {
+            assert_eq!(*row, rows_with_hole(second_hole));
+        }
+        for row in &rows[3..5] {
+            assert_eq!(*row, rows_with_hole(first_hole));
         }
         for row in &rows[5..BOARD_HEIGHT] {
             assert_eq!(*row, 0);
         }
+        assert_eq!(rng.next_u64(), reference.next_u64());
 
         let mut battle = IoBattle::default();
         battle.under_attack.push(garbage(12, 0));
         let mut board = Board::new();
         let mut rng = rng::Mt19937_64::new(42);
+        let mut reference = rng::Mt19937_64::new(42);
+        let hole = uniform_below(&mut reference, BOARD_WIDTH as u64) as usize;
         assert!(apply_garbage(&mut battle, &mut board, 0, &mut rng));
         assert_eq!(battle.under_attack.as_slice(), &[garbage(4, 0)]);
         for y in 0..8 {
-            assert_eq!(board.rows()[y], rows_with_hole(6));
+            assert_eq!(board.rows()[y], rows_with_hole(hole));
         }
+        assert_eq!(rng.next_u64(), reference.next_u64());
     }
 
     #[test]
@@ -955,6 +1054,8 @@ mod tests {
                 attack: 0,
                 raw_attack: 0,
                 outgoing: 0,
+                outgoing_packets: [0; 4],
+                outgoing_count: 0,
                 dead: false
             }
         );
@@ -971,6 +1072,8 @@ mod tests {
                 attack: 0,
                 raw_attack: 0,
                 outgoing: 0,
+                outgoing_packets: [0; 4],
+                outgoing_count: 0,
                 dead: false
             }
         );
@@ -986,12 +1089,15 @@ mod tests {
                 attack: 0,
                 raw_attack: 0,
                 outgoing: 0,
+                outgoing_packets: [0; 4],
+                outgoing_count: 0,
                 dead: false
             }
         );
         assert!(battle.under_attack.empty());
-        assert_eq!(board.rows()[0], rows_with_hole(8));
-        assert_eq!(board.rows()[1], rows_with_hole(8));
+        let hole = uniform_below(&mut rng::Mt19937_64::new(42), BOARD_WIDTH as u64) as usize;
+        assert_eq!(board.rows()[0], rows_with_hole(hole));
+        assert_eq!(board.rows()[1], rows_with_hole(hole));
     }
 
     #[test]

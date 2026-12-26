@@ -8,6 +8,7 @@ use crate::platform::Platform;
 use crate::protocol::{ConfigureParams, MoveParams, BOARD_WIDTH};
 use crate::rules::{
     mixed_seed, spawn_x, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlatformRules, TojRules,
+    TurnOutcome,
 };
 use crate::theta::validate_theta;
 
@@ -105,7 +106,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         engine: &mut EngineClient,
         cancel: &AtomicBool,
         log: Option<&(dyn Fn(&str) + Send + Sync)>,
-    ) -> Result<u64, MatchError> {
+    ) -> Result<TurnOutcome, MatchError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
@@ -126,7 +127,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         let movement = engine.move_piece(&params).map_err(MatchError::Engine)?;
         let Some(movement) = movement else {
             self.stats.dead = true;
-            return Ok(0);
+            return Ok(TurnOutcome::default());
         };
         let expected = if movement.hold {
             match self.stream.hold {
@@ -145,10 +146,10 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         }
         if R::topout(&movement.cells) {
             self.stats.dead = true;
-            return Ok(0);
+            return Ok(TurnOutcome::default());
         }
         let Some(clear) = self.apply_placement(movement.piece, &movement.cells, log) else {
-            return Ok(0);
+            return Ok(TurnOutcome::default());
         };
         self.last_clear = clear;
         self.stream.consume(movement.hold);
@@ -168,7 +169,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         if outcome.dead {
             self.stats.dead = true;
         }
-        Ok(outcome.outgoing)
+        Ok(outcome)
     }
 
     fn apply_placement(
@@ -194,6 +195,16 @@ impl<R: PlatformRules> PlayerRuntime<R> {
 
     fn receive(&mut self, attack: u64) {
         R::receive(&mut self.battle, attack);
+    }
+
+    fn receive_outcome(&mut self, outcome: &TurnOutcome) {
+        if outcome.outgoing_count == 0 {
+            self.receive(0);
+            return;
+        }
+        for index in 0..outcome.outgoing_count {
+            self.receive(outcome.outgoing_packets[index]);
+        }
     }
 
     fn snapshot(&self) -> PlayerSnapshot {
@@ -317,16 +328,16 @@ fn play_turns<R: PlatformRules>(
         second.stream.fill::<R>(second.lookahead);
         let first_attack = first.take_move(first_engine, cancel, log)?;
         if R::DELIVER_IMMEDIATELY {
-            second.receive(first_attack);
+            second.receive_outcome(&first_attack);
         }
         emit_snapshot::<R>(observer, key, job, turn + 1, false, &first, &second);
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
         let second_attack = second.take_move(second_engine, cancel, log)?;
-        first.receive(second_attack);
+        first.receive_outcome(&second_attack);
         if !R::DELIVER_IMMEDIATELY {
-            second.receive(first_attack);
+            second.receive_outcome(&first_attack);
         }
         let finished = first.stats.dead || second.stats.dead || turn + 1 == options.moves;
         emit_snapshot::<R>(observer, key, job, turn + 1, finished, &first, &second);
