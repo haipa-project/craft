@@ -155,10 +155,10 @@ Coordinates: board width is 10. `board` is an array of row masks from row 0 upwa
 `io`:
 
 ```json
-{"combo": 0, "b2b": 0, "garbage": [{"amount": 2, "delay": 1}], "multiplier": 1.0}
+{"combo": 0, "b2b": 0, "garbage": [{"amount": 2, "delay": 1}], "multiplier": 1.0, "garbage_height": 0}
 ```
 
-`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the effective attack multiplier for the current piece, including io margin time (the configured base multiplier plus `0.002` per piece above 720).
+`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the effective attack multiplier for the current piece, including io margin time (the configured base multiplier plus `0.002` per piece above 720). `garbage_height` is an optional JSON integer in 0..=24: the number of contiguous garbage rows at the bottom of the board, used by the io garbage-clear bonus; omitted means `0`.
 
 Response data:
 

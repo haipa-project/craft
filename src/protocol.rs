@@ -121,6 +121,7 @@ pub struct IoMoveState {
     pub b2b: i32,
     pub garbage: Vec<IoGarbage>,
     pub multiplier: f64,
+    pub garbage_height: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

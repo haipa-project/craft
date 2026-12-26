@@ -430,6 +430,7 @@ pub fn engine_state(battle: &IoBattle) -> Value {
         "b2b": battle.b2b,
         "garbage": battle.under_attack.as_slice(),
         "multiplier": attack_multiplier(battle.rules.multiplier, battle.pieces.saturating_add(1)),
+        "garbage_height": battle.garbage_height,
     })
 }
 
@@ -1269,13 +1270,14 @@ mod tests {
         let mut battle = IoBattle::default();
         assert_eq!(
             engine_state(&battle),
-            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0})
+            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0, "garbage_height": 0})
         );
         assert_eq!(display_counters(&battle), (0, 0, 0));
         attack(&mut battle, 4, Spin::None, false);
         receive(&mut battle, 0);
         receive(&mut battle, 2);
         battle.rules.multiplier = 1.5;
+        battle.garbage_height = 2;
         assert_eq!(
             engine_state(&battle),
             json!({
@@ -1283,6 +1285,7 @@ mod tests {
                 "b2b": 1,
                 "garbage": [{"amount": 0, "delay": 1}, {"amount": 2, "delay": 1}],
                 "multiplier": 1.5,
+                "garbage_height": 2,
             })
         );
         assert_eq!(display_counters(&battle), (1, 1, 2));
