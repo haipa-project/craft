@@ -158,7 +158,7 @@ Coordinates: board width is 10. `board` is an array of row masks from row 0 upwa
 {"combo": 0, "b2b": 0, "garbage": [{"amount": 2, "delay": 1}], "multiplier": 1.0}
 ```
 
-`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the platform rules multiplier.
+`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the effective attack multiplier for the current piece, including io margin time (the configured base multiplier plus `0.002` per piece above 720).
 
 Response data:
 

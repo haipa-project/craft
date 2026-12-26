@@ -143,6 +143,13 @@ pub struct IoBattle {
     pub raw_attack: u64,
 }
 
+pub const MARGIN_TIME_PIECES: usize = 720;
+pub const MARGIN_TIME_INCREASE: f64 = 0.002;
+
+pub fn attack_multiplier(base: f64, pieces: usize) -> f64 {
+    base + pieces.saturating_sub(MARGIN_TIME_PIECES) as f64 * MARGIN_TIME_INCREASE
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IoAttack {
     pub raw: u64,
@@ -244,8 +251,10 @@ pub fn resolve_attack(
 
 pub fn attack(battle: &mut IoBattle, clear: usize, spin: Spin, perfect_clear: bool) -> IoAttack {
     battle.pieces += 1;
+    let mut config = battle.rules;
+    config.multiplier = attack_multiplier(battle.rules.multiplier, battle.pieces);
     let value = resolve_attack(
-        &battle.rules,
+        &config,
         clear,
         spin,
         &mut battle.combo,
@@ -325,7 +334,7 @@ pub fn engine_state(battle: &IoBattle) -> Value {
         "combo": battle.combo,
         "b2b": battle.b2b,
         "garbage": battle.under_attack.as_slice(),
-        "multiplier": battle.rules.multiplier,
+        "multiplier": attack_multiplier(battle.rules.multiplier, battle.pieces.saturating_add(1)),
     })
 }
 
@@ -715,6 +724,65 @@ mod tests {
         for value in expected {
             assert_eq!(attack(&mut battle, 1, Spin::None, false).value, value);
         }
+    }
+
+    #[test]
+    fn margin_time_multiplier_after_720_pieces() {
+        assert_eq!(attack_multiplier(1.0, 0), 1.0);
+        assert_eq!(attack_multiplier(1.0, 720), 1.0);
+        assert!((attack_multiplier(1.0, 721) - 1.002).abs() < 1e-12);
+        assert!((attack_multiplier(1.0, 1000) - 1.56).abs() < 1e-12);
+        assert!((attack_multiplier(1.5, 721) - 1.502).abs() < 1e-12);
+    }
+
+    #[test]
+    fn margin_time_applies_to_attacks_and_engine_state() {
+        let mut battle = IoBattle {
+            pieces: 719,
+            ..Default::default()
+        };
+        let normal = attack(&mut battle, 4, Spin::None, false);
+        assert_eq!(normal.value, 4);
+        assert_eq!(normal.raw, 4);
+        assert_eq!(battle.pieces, 720);
+        let mut battle = IoBattle {
+            pieces: 844,
+            ..Default::default()
+        };
+        let boosted = attack(&mut battle, 4, Spin::None, false);
+        assert_eq!(boosted.value, 5);
+        assert_eq!(boosted.raw, 5);
+        assert_eq!(battle.pieces, 845);
+        let mut battle = IoBattle {
+            rules: IoConfig {
+                multiplier: 1.5,
+                ..Default::default()
+            },
+            pieces: 969,
+            ..Default::default()
+        };
+        let additive = attack(&mut battle, 4, Spin::None, false);
+        assert_eq!(additive.value, 8);
+        assert_eq!(additive.raw, 8);
+        let battle = IoBattle {
+            pieces: 720,
+            ..Default::default()
+        };
+        assert!((engine_state(&battle)["multiplier"].as_f64().unwrap() - 1.002).abs() < 1e-12);
+        let battle = IoBattle {
+            pieces: 719,
+            ..Default::default()
+        };
+        assert_eq!(engine_state(&battle)["multiplier"], json!(1.0));
+        let battle = IoBattle {
+            rules: IoConfig {
+                multiplier: 1.5,
+                ..Default::default()
+            },
+            pieces: 720,
+            ..Default::default()
+        };
+        assert!((engine_state(&battle)["multiplier"].as_f64().unwrap() - 1.502).abs() < 1e-12);
     }
 
     #[test]
