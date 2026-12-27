@@ -6,8 +6,15 @@ use haipa_craft::engine::{probe_engine, EngineClient};
 use haipa_craft::game::runner::run_batch;
 use haipa_craft::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
 use haipa_craft::platform::Platform;
-use haipa_craft::protocol::{ConfigureParams, MoveParams, SeatOptions};
+use haipa_craft::protocol::{ConfigureParams, Move, MoveParams, MoveResponse, SeatOptions};
 use haipa_craft::rules::Piece;
+
+fn placement(response: MoveResponse) -> Option<Move> {
+    match response {
+        MoveResponse::Move { movement, .. } => movement,
+        MoveResponse::Stall { reason, .. } => panic!("unexpected stall: {reason:?}"),
+    }
+}
 
 fn engine_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("HAIPA_ENGINE") {
@@ -30,7 +37,7 @@ fn handshake_reports_all_platforms() {
     let client = EngineClient::spawn(&binary).expect("engine handshake");
     let handshake = client.handshake();
     assert_eq!(handshake.protocol, "haipa-engine");
-    assert_eq!(handshake.version, 2);
+    assert_eq!(handshake.version, 3);
     let toj = client.platform_info(Platform::Toj).unwrap();
     let botris = client.platform_info(Platform::Botris).unwrap();
     let io = client.platform_info(Platform::Io).unwrap();
@@ -59,6 +66,10 @@ fn move_requires_configure_on_connection() {
         hold: None,
         can_hold: true,
         state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
+        allow_stall: false,
+        burst_max: 1,
+        burst_credit: 0.0,
+        opponent: None,
     };
     let error = client
         .move_piece(&move_params)
@@ -72,12 +83,12 @@ fn move_requires_configure_on_connection() {
             options: SeatOptions { budget: 10 },
         })
         .expect("configure seat");
-    assert!(client.move_piece(&move_params).unwrap().is_some());
+    assert!(placement(client.move_piece(&move_params).unwrap()).is_some());
     for rows in [1, 24, 48] {
         let mut short = move_params.clone();
         short.board = vec![0; rows];
         assert!(
-            client.move_piece(&short).unwrap().is_some(),
+            placement(client.move_piece(&short).unwrap()).is_some(),
             "board with {rows} rows must be accepted"
         );
     }
@@ -85,7 +96,7 @@ fn move_requires_configure_on_connection() {
         let mut params = move_params.clone();
         params.start_y = start_y;
         assert!(
-            client.move_piece(&params).unwrap().is_some(),
+            placement(client.move_piece(&params).unwrap()).is_some(),
             "start_y {start_y} must be accepted"
         );
     }
@@ -117,19 +128,23 @@ fn can_hold_false_forbids_hold() {
         hold: Some(Piece::L),
         can_hold: true,
         state: serde_json::json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0}),
+        allow_stall: false,
+        burst_max: 1,
+        burst_credit: 0.0,
+        opponent: None,
     };
-    let allowed = client
-        .move_piece(&params)
-        .expect("move with can_hold")
-        .expect("placement");
+    let allowed =
+        placement(client.move_piece(&params).expect("move with can_hold")).expect("placement");
     assert!(allowed.hold, "can_hold=true must allow the engine to hold");
-    let locked = client
-        .move_piece(&MoveParams {
-            can_hold: false,
-            ..params
-        })
-        .expect("move without can_hold")
-        .expect("placement");
+    let locked = placement(
+        client
+            .move_piece(&MoveParams {
+                can_hold: false,
+                ..params
+            })
+            .expect("move without can_hold"),
+    )
+    .expect("placement");
     assert!(!locked.hold, "can_hold=false must forbid holding");
     assert_eq!(locked.piece, Piece::T);
 }
@@ -183,16 +198,16 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
         (
             Platform::Io,
             PlayerResult {
-                attack: 4,
-                raw_attack: 4,
+                attack: 5,
+                raw_attack: 5,
                 clear: 2,
                 moves: 8,
                 dead: false,
             },
             PlayerResult {
-                attack: 4,
-                raw_attack: 4,
-                clear: 2,
+                attack: 0,
+                raw_attack: 0,
+                clear: 0,
                 moves: 8,
                 dead: false,
             },
@@ -281,17 +296,17 @@ fn zero_theta_top_edge_placements_are_pinned() {
             2,
             2,
             PlayerResult {
-                attack: 2,
-                raw_attack: 2,
-                clear: 7,
-                moves: 58,
+                attack: 4,
+                raw_attack: 4,
+                clear: 6,
+                moves: 50,
                 dead: true,
             },
             PlayerResult {
-                attack: 2,
-                raw_attack: 2,
-                clear: 7,
-                moves: 58,
+                attack: 4,
+                raw_attack: 4,
+                clear: 6,
+                moves: 50,
                 dead: true,
             },
         ),
@@ -302,18 +317,18 @@ fn zero_theta_top_edge_placements_are_pinned() {
             2,
             2,
             PlayerResult {
-                attack: 0,
-                raw_attack: 0,
-                clear: 6,
-                moves: 60,
-                dead: true,
+                attack: 162,
+                raw_attack: 162,
+                clear: 117,
+                moves: 150,
+                dead: false,
             },
             PlayerResult {
-                attack: 0,
-                raw_attack: 0,
-                clear: 6,
-                moves: 60,
-                dead: true,
+                attack: 158,
+                raw_attack: 158,
+                clear: 106,
+                moves: 150,
+                dead: false,
             },
         ),
     ];

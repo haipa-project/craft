@@ -14,7 +14,7 @@ use crate::platform::Platform;
 use crate::progress::LogSink;
 use crate::protocol::{
     ConfigureParams, ConfigureResult, HandshakeParams, HandshakeResult, Move, MoveParams,
-    MoveResult, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE, COMMAND_MOVE,
+    MoveResponse, PlatformInfo, ResponseError, COMMAND_CONFIGURE, COMMAND_HANDSHAKE, COMMAND_MOVE,
     PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use crate::theta::validate_theta;
@@ -193,15 +193,72 @@ impl EngineClient {
         Ok(())
     }
 
-    pub fn move_piece(&mut self, params: &MoveParams) -> Result<Option<Move>> {
+    pub fn move_piece(&mut self, params: &MoveParams) -> Result<MoveResponse> {
         params.validate().map_err(anyhow::Error::msg)?;
-        let result: MoveResult = self.call(COMMAND_MOVE, params)?;
-        if let Some(movement) = &result.movement {
+        let value: Value = self.call(COMMAND_MOVE, params)?;
+        let object = value
+            .as_object()
+            .context("engine move response must be an object")?;
+        if let Some(stall_value) = object.get("stall") {
+            let stall = stall_value
+                .as_bool()
+                .context("engine stall field must be a boolean")?;
+            if stall {
+                if !params.allow_stall {
+                    bail!("engine returned stall=true while allow_stall=false");
+                }
+                if object.contains_key("move") {
+                    bail!("engine move response contains both move and stall");
+                }
+                let reason = match object.get("reason") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .context("engine stall reason must be a string")?
+                            .to_string(),
+                    ),
+                };
+                let confidence = match object.get("confidence") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => {
+                        let confidence = value
+                            .as_f64()
+                            .context("engine stall confidence must be a number")?;
+                        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+                            bail!("engine stall confidence must be between 0 and 1");
+                        }
+                        Some(confidence)
+                    }
+                };
+                return Ok(MoveResponse::Stall { reason, confidence });
+            }
+        }
+        let move_value = object
+            .get("move")
+            .context("engine move response is missing move")?;
+        let movement = if move_value.is_null() {
+            None
+        } else {
+            Some(
+                serde_json::from_value::<Move>(move_value.clone())
+                    .context("engine move response has an invalid move")?,
+            )
+        };
+        let burst = match object.get("burst") {
+            None | Some(Value::Null) => 1,
+            Some(value) => value
+                .as_u64()
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|burst| (1..=3).contains(burst))
+                .context("engine burst must be an integer between 1 and 3")?,
+        };
+        if let Some(movement) = &movement {
             if movement.hold && !params.can_hold {
                 bail!("engine returned hold=true while can_hold=false");
             }
         }
-        Ok(result.movement)
+        Ok(MoveResponse::Move { movement, burst })
     }
 
     fn call<T: DeserializeOwned>(&mut self, command: &str, data: &impl Serialize) -> Result<T> {
@@ -303,7 +360,7 @@ mod tests {
     #[test]
     fn handshake_errors_report_binary_path_and_engine_error_code() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 2, received 1\"}}'",
+            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 3, received 1\"}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");
@@ -315,7 +372,7 @@ mod tests {
     #[test]
     fn handshake_rejects_mismatched_board_width() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":2,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
+            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":3,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");

@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::{Piece, Spin};
 
 pub const PROTOCOL_NAME: &str = "haipa-engine";
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 40;
 const MAX_SPAWN_Y: usize = 22;
@@ -124,8 +124,16 @@ pub struct IoMoveState {
     pub garbage_height: u8,
 }
 
+fn default_allow_stall() -> bool {
+    true
+}
+
+fn default_burst_max() -> u8 {
+    1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct MoveParams {
+pub struct OpponentParams {
     pub board: Vec<u16>,
     pub current: Piece,
     pub position: [i32; 2],
@@ -137,21 +145,65 @@ pub struct MoveParams {
     pub state: Value,
 }
 
+impl OpponentParams {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_player_placement(self.position, self.rotation, self.start_y)
+    }
+}
+
+fn validate_player_placement(
+    position: [i32; 2],
+    rotation: u8,
+    start_y: usize,
+) -> Result<(), String> {
+    if position[0] < 0
+        || position[0] >= BOARD_WIDTH as i32
+        || !(0..=i8::MAX as i32).contains(&position[1])
+    {
+        return Err(format!(
+            "position must be within width {} and a non-negative coordinate",
+            BOARD_WIDTH
+        ));
+    }
+    if rotation > 3 {
+        return Err("rotation must be between 0 and 3".to_string());
+    }
+    validate_board_y("start_y", start_y, 0)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MoveParams {
+    pub board: Vec<u16>,
+    pub current: Piece,
+    pub position: [i32; 2],
+    pub rotation: u8,
+    pub start_y: usize,
+    pub queue: Vec<Piece>,
+    pub hold: Option<Piece>,
+    pub can_hold: bool,
+    pub state: Value,
+    #[serde(default = "default_allow_stall")]
+    pub allow_stall: bool,
+    #[serde(default = "default_burst_max")]
+    pub burst_max: u8,
+    #[serde(default)]
+    pub burst_credit: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opponent: Option<OpponentParams>,
+}
+
 impl MoveParams {
     pub fn validate(&self) -> Result<(), String> {
-        if self.position[0] < 0
-            || self.position[0] >= BOARD_WIDTH as i32
-            || !(0..=i8::MAX as i32).contains(&self.position[1])
-        {
-            return Err(format!(
-                "position must be within width {} and a non-negative coordinate",
-                BOARD_WIDTH
-            ));
+        validate_player_placement(self.position, self.rotation, self.start_y)?;
+        if !(1..=3).contains(&self.burst_max) {
+            return Err("burst_max must be between 1 and 3".to_string());
         }
-        if self.rotation > 3 {
-            return Err("rotation must be between 0 and 3".to_string());
+        if !self.burst_credit.is_finite() || self.burst_credit < 0.0 {
+            return Err("burst_credit must be finite and non-negative".to_string());
         }
-        validate_board_y("start_y", self.start_y, 0)?;
+        if let Some(opponent) = &self.opponent {
+            opponent.validate()?;
+        }
         Ok(())
     }
 }
@@ -164,10 +216,16 @@ pub struct Move {
     pub spin: Spin,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MoveResult {
-    #[serde(rename = "move")]
-    pub movement: Option<Move>,
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoveResponse {
+    Move {
+        movement: Option<Move>,
+        burst: u8,
+    },
+    Stall {
+        reason: Option<String>,
+        confidence: Option<f64>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,24 +240,18 @@ mod tests {
 
     #[test]
     fn move_json_uses_protocol_field_names() {
-        let movement = MoveResult {
-            movement: Some(Move {
-                piece: Piece::T,
-                hold: true,
-                cells: vec![[4, 0], [5, 0], [6, 0], [5, 1]],
-                spin: Spin::Mini,
-            }),
+        let movement = Move {
+            piece: Piece::T,
+            hold: true,
+            cells: vec![[4, 0], [5, 0], [6, 0], [5, 1]],
+            spin: Spin::Mini,
         };
         let value = serde_json::to_value(&movement).unwrap();
-        assert_eq!(value["move"]["piece"], "T");
-        assert_eq!(value["move"]["spin"], "mini");
-        assert_eq!(value["move"]["hold"], true);
-        let decoded: MoveResult = serde_json::from_value(value).unwrap();
+        assert_eq!(value["piece"], "T");
+        assert_eq!(value["spin"], "mini");
+        assert_eq!(value["hold"], true);
+        let decoded: Move = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, movement);
-        assert_eq!(
-            serde_json::to_value(MoveResult { movement: None }).unwrap()["move"],
-            Value::Null
-        );
     }
 
     #[test]
@@ -233,6 +285,10 @@ mod tests {
             hold: Some(Piece::L),
             can_hold: true,
             state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
+            allow_stall: true,
+            burst_max: 1,
+            burst_credit: 0.0,
+            opponent: None,
         };
         let value = serde_json::to_value(&params).unwrap();
         assert_eq!(value["current"], "T");
@@ -240,6 +296,10 @@ mod tests {
         assert_eq!(value["rotation"], 1);
         assert_eq!(value["start_y"], 20);
         assert_eq!(value["can_hold"], true);
+        assert_eq!(value["allow_stall"], true);
+        assert_eq!(value["burst_max"], 1);
+        assert_eq!(value["burst_credit"], 0.0);
+        assert!(value.get("opponent").is_none());
         let decoded: MoveParams = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, params);
     }
@@ -276,6 +336,10 @@ mod tests {
             hold: None,
             can_hold: true,
             state: Value::Null,
+            allow_stall: true,
+            burst_max: 1,
+            burst_credit: 0.0,
+            opponent: None,
         };
         assert!(valid_move.validate().is_ok());
         assert!(MoveParams {
@@ -312,6 +376,46 @@ mod tests {
         .is_ok());
         assert!(MoveParams {
             board: vec![0; 48],
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_ok());
+        assert!(MoveParams {
+            burst_max: 0,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            burst_max: 4,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            burst_credit: -1.0,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            burst_credit: f64::NAN,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            opponent: Some(OpponentParams {
+                board: vec![0; BOARD_HEIGHT],
+                current: Piece::I,
+                position: [3, 20],
+                rotation: 0,
+                start_y: 20,
+                queue: vec![Piece::T],
+                hold: None,
+                can_hold: true,
+                state: Value::Null,
+            }),
             ..valid_move
         }
         .validate()

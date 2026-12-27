@@ -5,7 +5,7 @@ use anyhow::Context;
 use crate::engine::EngineClient;
 use crate::live::{MatchSnapshot, PlayerSnapshot};
 use crate::platform::Platform;
-use crate::protocol::{ConfigureParams, MoveParams, BOARD_WIDTH};
+use crate::protocol::{ConfigureParams, MoveParams, MoveResponse, OpponentParams, BOARD_WIDTH};
 use crate::rules::{
     mixed_seed, spawn_x, Board, BotrisRules, IoRules, Mt19937_64, Piece, PlacementClear,
     PlatformRules, TojRules, TurnOutcome,
@@ -70,6 +70,11 @@ impl PieceStream {
     }
 }
 
+enum MoveAttempt {
+    Placed(TurnOutcome),
+    Stalled,
+}
+
 struct PlayerRuntime<R: PlatformRules> {
     lookahead: usize,
     board: Board,
@@ -101,12 +106,37 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         ]
     }
 
+    fn opponent_params(&self) -> OpponentParams {
+        let current = self.stream.next.first().copied().unwrap_or(Piece::T);
+        let queue = self
+            .stream
+            .next
+            .iter()
+            .skip(1)
+            .take(self.lookahead)
+            .copied()
+            .collect();
+        OpponentParams {
+            board: self.board.rows().to_vec(),
+            current,
+            position: self.spawn_position(current),
+            rotation: 0,
+            start_y: R::SPAWN_HEIGHT,
+            queue,
+            hold: self.stream.hold,
+            can_hold: true,
+            state: R::engine_state(&self.battle),
+        }
+    }
+
     fn take_move(
         &mut self,
         engine: &mut EngineClient,
+        opponent: Option<&PlayerRuntime<R>>,
+        allow_stall: bool,
         cancel: &AtomicBool,
         log: Option<&(dyn Fn(&str) + Send + Sync)>,
-    ) -> Result<TurnOutcome, MatchError> {
+    ) -> Result<MoveAttempt, MatchError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
@@ -123,11 +153,18 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             hold: self.stream.hold,
             can_hold: true,
             state: R::engine_state(&self.battle),
+            allow_stall,
+            burst_max: 1,
+            burst_credit: 0.0,
+            opponent: opponent.map(PlayerRuntime::opponent_params),
         };
-        let movement = engine.move_piece(&params).map_err(MatchError::Engine)?;
+        let movement = match engine.move_piece(&params).map_err(MatchError::Engine)? {
+            MoveResponse::Stall { .. } => return Ok(MoveAttempt::Stalled),
+            MoveResponse::Move { movement, .. } => movement,
+        };
         let Some(movement) = movement else {
             self.stats.dead = true;
-            return Ok(TurnOutcome::default());
+            return Ok(MoveAttempt::Placed(TurnOutcome::default()));
         };
         let expected = if movement.hold {
             match self.stream.hold {
@@ -146,10 +183,10 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         }
         if R::topout(&movement.cells) {
             self.stats.dead = true;
-            return Ok(TurnOutcome::default());
+            return Ok(MoveAttempt::Placed(TurnOutcome::default()));
         }
         let Some(cleared) = self.apply_placement(movement.piece, &movement.cells, log) else {
-            return Ok(TurnOutcome::default());
+            return Ok(MoveAttempt::Placed(TurnOutcome::default()));
         };
         let clear = cleared.lines;
         self.last_clear = clear;
@@ -171,7 +208,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         if outcome.dead {
             self.stats.dead = true;
         }
-        Ok(outcome)
+        Ok(MoveAttempt::Placed(outcome))
     }
 
     fn apply_placement(
@@ -322,29 +359,104 @@ fn play_turns<R: PlatformRules>(
     let mut second = PlayerRuntime::<R>::new(job.seed_second);
     let options: &MatchOptions = &job.options;
     let key = match_key(job.platform, &job.label, job.seed_first, job.seed_second);
-    for turn in 0..options.moves {
+    'turns: for turn in 0..options.moves {
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
-        first.stream.fill::<R>(first.lookahead);
-        second.stream.fill::<R>(second.lookahead);
-        let first_attack = first.take_move(first_engine, cancel, log)?;
-        if R::DELIVER_IMMEDIATELY {
-            second.receive_outcome(&first_attack);
-        }
-        emit_snapshot::<R>(observer, key, job, turn + 1, false, &first, &second);
-        if cancel.load(Ordering::Relaxed) {
-            return Err(MatchError::Canceled);
-        }
-        let second_attack = second.take_move(second_engine, cancel, log)?;
-        first.receive_outcome(&second_attack);
-        if !R::DELIVER_IMMEDIATELY {
-            second.receive_outcome(&first_attack);
-        }
-        let finished = first.stats.dead || second.stats.dead || turn + 1 == options.moves;
-        emit_snapshot::<R>(observer, key, job, turn + 1, finished, &first, &second);
-        if finished {
-            break;
+        let mut first_outcome: Option<TurnOutcome> = None;
+        let mut first_done = false;
+        let mut second_done = false;
+        let mut force_first = false;
+        let mut force_second = false;
+        let mut stall_round = 0usize;
+        while !(first_done && second_done) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(MatchError::Canceled);
+            }
+            let mut first_stalled_now = false;
+            let mut second_stalled_now = false;
+            if !first_done {
+                first.stream.fill::<R>(first.lookahead);
+                second.stream.fill::<R>(second.lookahead);
+                match first.take_move(first_engine, Some(&second), !force_first, cancel, log)? {
+                    MoveAttempt::Placed(outcome) => {
+                        first_done = true;
+                        force_first = false;
+                        first_outcome = Some(outcome);
+                        if R::DELIVER_IMMEDIATELY {
+                            if let Some(outcome) = &first_outcome {
+                                second.receive_outcome(outcome);
+                            }
+                        }
+                        emit_snapshot::<R>(observer, key, job, turn + 1, false, &first, &second);
+                        if second_done {
+                            if !R::DELIVER_IMMEDIATELY {
+                                if let Some(outcome) = &first_outcome {
+                                    second.receive_outcome(outcome);
+                                }
+                            }
+                            let finished =
+                                first.stats.dead || second.stats.dead || turn + 1 == options.moves;
+                            emit_snapshot::<R>(
+                                observer,
+                                key,
+                                job,
+                                turn + 1,
+                                finished,
+                                &first,
+                                &second,
+                            );
+                            if finished {
+                                break 'turns;
+                            }
+                        }
+                    }
+                    MoveAttempt::Stalled => {
+                        first_stalled_now = true;
+                        if second_done {
+                            force_first = true;
+                        }
+                    }
+                }
+            }
+            if !second_done {
+                first.stream.fill::<R>(first.lookahead);
+                second.stream.fill::<R>(second.lookahead);
+                match second.take_move(second_engine, Some(&first), !force_second, cancel, log)? {
+                    MoveAttempt::Placed(outcome) => {
+                        second_done = true;
+                        force_second = false;
+                        first.receive_outcome(&outcome);
+                        if !R::DELIVER_IMMEDIATELY {
+                            if let Some(outcome) = &first_outcome {
+                                second.receive_outcome(outcome);
+                            }
+                        }
+                        let finished =
+                            first.stats.dead || second.stats.dead || turn + 1 == options.moves;
+                        emit_snapshot::<R>(observer, key, job, turn + 1, finished, &first, &second);
+                        if finished {
+                            break 'turns;
+                        }
+                    }
+                    MoveAttempt::Stalled => {
+                        second_stalled_now = true;
+                        if first_done {
+                            force_second = true;
+                        }
+                    }
+                }
+            }
+            if !first_done && !second_done && first_stalled_now && second_stalled_now {
+                if stall_round.is_multiple_of(2) {
+                    force_first = true;
+                    force_second = false;
+                } else {
+                    force_first = false;
+                    force_second = true;
+                }
+                stall_round += 1;
+            }
         }
     }
     Ok(MatchResult {
