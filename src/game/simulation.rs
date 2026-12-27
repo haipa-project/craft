@@ -388,7 +388,6 @@ fn play_turns<R: PlatformRules>(
                                 second.receive_outcome(outcome);
                             }
                         }
-                        emit_snapshot::<R>(observer, key, job, turn + 1, false, &first, &second);
                         if second_done {
                             if !R::DELIVER_IMMEDIATELY {
                                 if let Some(outcome) = &first_outcome {
@@ -409,6 +408,16 @@ fn play_turns<R: PlatformRules>(
                             if finished {
                                 break 'turns;
                             }
+                        } else {
+                            emit_snapshot::<R>(
+                                observer,
+                                key,
+                                job,
+                                turn + 1,
+                                false,
+                                &first,
+                                &second,
+                            );
                         }
                     }
                     MoveAttempt::Stalled => {
