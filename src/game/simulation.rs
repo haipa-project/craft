@@ -154,7 +154,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             can_hold: true,
             state: R::engine_state(&self.battle),
             allow_stall,
-            burst_max: 1,
+            burst_max: 1.0,
             burst_credit: 0.0,
             opponent: opponent.map(PlayerRuntime::opponent_params),
         };

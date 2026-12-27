@@ -37,7 +37,7 @@ fn handshake_reports_all_platforms() {
     let client = EngineClient::spawn(&binary).expect("engine handshake");
     let handshake = client.handshake();
     assert_eq!(handshake.protocol, "haipa-engine");
-    assert_eq!(handshake.version, 3);
+    assert_eq!(handshake.version, 4);
     let toj = client.platform_info(Platform::Toj).unwrap();
     let botris = client.platform_info(Platform::Botris).unwrap();
     let io = client.platform_info(Platform::Io).unwrap();
@@ -67,7 +67,7 @@ fn move_requires_configure_on_connection() {
         can_hold: true,
         state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
         allow_stall: false,
-        burst_max: 1,
+        burst_max: 1.0,
         burst_credit: 0.0,
         opponent: None,
     };
@@ -129,7 +129,7 @@ fn can_hold_false_forbids_hold() {
         can_hold: true,
         state: serde_json::json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0}),
         allow_stall: false,
-        burst_max: 1,
+        burst_max: 1.0,
         burst_credit: 0.0,
         opponent: None,
     };

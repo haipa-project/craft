@@ -4,15 +4,15 @@ This document defines every wire contract used by `haipa-craft`. Both protocols 
 
 ## Versioning
 
-Engine protocol: name `haipa-engine`, version `3`.
+Engine protocol: name `haipa-engine`, version `4`.
 
 Connect protocol: name `haipa-connect`, version `1`. The connect wire has no separate protocol-name field; only its numeric `version` field is exchanged.
 
 The engine handshake exchanges protocol name and version. In connect, `probe` responses and `hello` requests/responses carry the numeric version. A peer accepts only an exact name, where present, and version match. Adding optional request or response fields is backward compatible inside a version when the receiver treats them as optional. Removing a field, changing a field's meaning or type, changing limits, coordinate conventions, or ordering guarantees requires a version bump.
 
-Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message. This client and engine implement only `haipa-engine` version 3; version 1 and version 2 handshakes are rejected with `unsupported_version`.
+Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message. This client and engine implement only `haipa-engine` version 4; version 1, version 2, and version 3 handshakes are rejected with `unsupported_version`.
 
-## Engine protocol (`haipa-engine` v3)
+## Engine protocol (`haipa-engine` v4)
 
 `haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr.
 
@@ -25,7 +25,7 @@ Envelope:
 Request:
 
 ```json
-{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 3}}
+{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 4}}
 ```
 
 Success response:
@@ -47,7 +47,7 @@ Every request carries a string `command` and an object `data`. Responses contain
 Request data:
 
 ```json
-{"protocol": "haipa-engine", "version": 3}
+{"protocol": "haipa-engine", "version": 4}
 ```
 
 `version` must be a JSON integer.
@@ -57,7 +57,7 @@ Response data:
 ```json
 {
   "protocol": "haipa-engine",
-  "version": 3,
+  "version": 4,
   "engine": {"name": "haipa-engine", "version": "0.1.0"},
   "platforms": [
     {
@@ -124,7 +124,7 @@ Request data:
   "can_hold": true,
   "state": {},
   "allow_stall": true,
-  "burst_max": 2,
+  "burst_max": 1.5,
   "burst_credit": 1.35,
   "opponent": {
     "board": [row masks, row 0 bottom],
@@ -176,7 +176,7 @@ Coordinates: board width is 10. `board` is an array of row masks from row 0 upwa
 
 `allow_stall` is an optional JSON boolean, default `true`. When `false`, the engine must return a placement or `move: null`, never a stall response. When `true`, the engine may return a stall response instead of a placement.
 
-`burst_max` is an optional JSON integer in `1..=3`, default `1`. `burst_max = 1` disables burst; `2` or `3` allows the engine to request up to that multiple of the client's configured pieces per second when `burst_credit >= 1.0`. `burst_credit` is an optional finite non-negative JSON number, default `0.0`: the client's current burst credit in pieces, accumulated while stalling or waiting at the configured PPS and consumed one per placement. The engine treats credit as available when it is at least `1.0`; clients own credit accrual and pacing.
+`burst_max` is an optional finite JSON number in `1..=3`, default `1`. `burst_max = 1` disables burst; values above `1` (including fractional values such as `1.5`) allow the engine to request up to that multiple of the client's configured pieces per second when `burst_credit >= 1.0`. `burst_credit` is an optional finite non-negative JSON number, default `0.0`: the client's current burst credit in pieces, accumulated while stalling or waiting at the configured PPS and consumed one per placement. The engine treats credit as available when it is at least `1.0`; clients own credit accrual and pacing.
 
 `opponent` is an optional object mirroring the same fields as the request (board, current piece, position, rotation, start_y, queue, hold, can_hold, state) for the opponent's current state, or omitted when no opponent is observable. The engine uses it only for opponent-aware decisions such as stall and burst timing; it never mutates the opponent state. For `io`, the engine validates `opponent.board` and `opponent.state` when present. For `toj` and `botris`, `allow_stall`, `burst_max`, `burst_credit`, and `opponent` are accepted and ignored; the engine never stalls and reports `burst: 1`.
 
@@ -186,7 +186,7 @@ Response data:
 {"move": {"piece": "T", "hold": false, "cells": [[4, 0], [5, 0], [6, 0], [5, 1]], "spin": "none"}, "burst": 1}
 ```
 
-`move` is `null` when the engine finds no placeable landing. `burst` is an optional JSON integer in `1..=3` (default `1`); the client clamps it to the request's `burst_max`. `burst` is a pacing hint for the placement that follows; `1` means the client's base PPS and `2` or `3` allow up to `2x` or `3x` PPS while burst credit is available.
+`move` is `null` when the engine finds no placeable landing. `burst` is an optional finite JSON number in `1..=3` (default `1`); the client clamps it to the request's `burst_max`. `burst` is a pacing hint for the placement that follows; `1` means the client's base PPS and values above `1` (including fractional values such as `1.5`) allow up to that multiple of base PPS while burst credit is available.
 
 A stall response has no `move` field:
 

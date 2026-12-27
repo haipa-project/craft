@@ -246,12 +246,11 @@ impl EngineClient {
             )
         };
         let burst = match object.get("burst") {
-            None | Some(Value::Null) => 1,
+            None | Some(Value::Null) => 1.0,
             Some(value) => value
-                .as_u64()
-                .and_then(|value| u8::try_from(value).ok())
-                .filter(|burst| (1..=3).contains(burst))
-                .context("engine burst must be an integer between 1 and 3")?,
+                .as_f64()
+                .filter(|burst| burst.is_finite() && (1.0..=3.0).contains(burst))
+                .context("engine burst must be a number between 1 and 3")?,
         };
         if let Some(movement) = &movement {
             if movement.hold && !params.can_hold {
@@ -360,7 +359,7 @@ mod tests {
     #[test]
     fn handshake_errors_report_binary_path_and_engine_error_code() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 3, received 1\"}}'",
+            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 4, received 1\"}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");
@@ -372,7 +371,7 @@ mod tests {
     #[test]
     fn handshake_rejects_mismatched_board_width() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":3,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
+            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":4,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");

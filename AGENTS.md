@@ -4,14 +4,14 @@
 
 `haipa-craft` is standalone Rust tuning, comparison, distribution and TUI tooling for Tetris engines. It owns game rules and match simulation, the CMA-ES tuner, theta comparison, distributed connect host/helper/scan, and the Ratatui dashboard with a colored live-match board.
 
-The Tetris engine and its move search/eval are supplied separately as a compiled `haipa_engine` binary; `haipa-craft` speaks the newline-delimited JSON `haipa-engine` v3 protocol over its stdin/stdout. `PROTOCOL.md` is authoritative for both the engine and connect wire protocols.
+The Tetris engine and its move search/eval are supplied separately as a compiled `haipa_engine` binary; `haipa-craft` speaks the newline-delimited JSON `haipa-engine` v4 protocol over its stdin/stdout. `PROTOCOL.md` is authoritative for both the engine and connect wire protocols.
 
 ## Architecture
 
 ```
 src/platform.rs    toj | botris | io enum shared by everything
 src/theta.rs       little-endian f64 theta IO, defaults/zero/file resolution, atomic writes
-src/protocol.rs    haipa-engine v3 request/response types and validation
+src/protocol.rs    haipa-engine v4 request/response types and validation
 src/engine/        stdio engine process client, handshake/version check, configure/move calls, probe
 src/rules/         Rust-owned game rules and mechanics
   board.rs         10x40 colored board, placement, line clears, garbage rise
@@ -38,7 +38,7 @@ tests/             engine-gated integration tests and CLI smoke tests
 
 - Rules own board, pieces, bags, attacks, garbage, top-out, and turn resolution. The engine owns move generation, reachability, search, evaluation and spin tagging; it returns an authoritative placement (`cells`) and spin. `haipa-craft` applies placements from the engine. Do not duplicate search/reachability in Rust.
 - Engine calls are per move and per seat. Each seat uses its own stdio engine process/connection (`configure` then `move`), so a match uses two connections; when both seats need the same engine binary, workers spawn another connection rather than sharing a process. Each connection keeps its configured seat state (transposition table cache, bag tracker, last-clear/predicted board) across the match, and `configure` resets it for the next match.
-- `haipa-engine` v3 adds `allow_stall`, `burst_max`, `burst_credit`, and mirrored `opponent` state to `move` requests; responses are `{move, burst}`, `{stall, reason, confidence}`, or `{move: null}` for topout. Match simulation mirrors opponent state, sends `allow_stall=true`/`burst_max=1`/`burst_credit=0.0`, and rotates `allow_stall=false` between seats when both stall so matches cannot deadlock; `PROTOCOL.md` is authoritative.
+- `haipa-engine` v4 adds `allow_stall`, fractional `burst_max` (finite number `1..=3`), `burst_credit`, and mirrored `opponent` state to `move` requests; responses are `{move, burst}`, `{stall, reason, confidence}`, or `{move: null}` for topout, with fractional `burst` in `1..=3`. Match simulation mirrors opponent state, sends `allow_stall=true`/`burst_max=1`/`burst_credit=0.0`, and rotates `allow_stall=false` between seats when both stall so matches cannot deadlock; `PROTOCOL.md` is authoritative.
 - `MatchJob` carries `engine_first`/`engine_second` slots (`primary`/`secondary`); workers hold a primary engine plus an optional secondary engine binary and open additional per-seat connections as needed. Compare's duel phase uses engine 1 for the first seat and engine 2 for the second, while its seat baseline uses engine 1 for both seats. Seats are fresh per match.
 - Live `MatchSnapshot` frames are emitted after each player's move with a stable `match_key` and a `finished` flag. `progress::featured_board_observer` pins one match until it finishes and throttles it to a runtime-adjustable rate (default 3 turns/s) so the TUI board never jumps between concurrent matches.
 - `BoardControl`, shared through `Reporter::board_control`, toggles sync mode (renders every turn at the configured update rate and waits for the UI to acknowledge each frame) and adjusts the update rate in 0.1/s steps. The rate counts turns (both player snapshots of one turn share one rate slot), not individual player-move frames. Board visibility, sync and rate are persisted in the `board` section of the TUI config and restored for new operations.

@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::{Piece, Spin};
 
 pub const PROTOCOL_NAME: &str = "haipa-engine";
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 40;
 const MAX_SPAWN_Y: usize = 22;
@@ -128,8 +128,8 @@ fn default_allow_stall() -> bool {
     true
 }
 
-fn default_burst_max() -> u8 {
-    1
+fn default_burst_max() -> f64 {
+    1.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -185,7 +185,7 @@ pub struct MoveParams {
     #[serde(default = "default_allow_stall")]
     pub allow_stall: bool,
     #[serde(default = "default_burst_max")]
-    pub burst_max: u8,
+    pub burst_max: f64,
     #[serde(default)]
     pub burst_credit: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,8 +195,8 @@ pub struct MoveParams {
 impl MoveParams {
     pub fn validate(&self) -> Result<(), String> {
         validate_player_placement(self.position, self.rotation, self.start_y)?;
-        if !(1..=3).contains(&self.burst_max) {
-            return Err("burst_max must be between 1 and 3".to_string());
+        if !self.burst_max.is_finite() || self.burst_max < 1.0 || self.burst_max > 3.0 {
+            return Err("burst_max must be a finite number between 1 and 3".to_string());
         }
         if !self.burst_credit.is_finite() || self.burst_credit < 0.0 {
             return Err("burst_credit must be finite and non-negative".to_string());
@@ -220,7 +220,7 @@ pub struct Move {
 pub enum MoveResponse {
     Move {
         movement: Option<Move>,
-        burst: u8,
+        burst: f64,
     },
     Stall {
         reason: Option<String>,
@@ -286,7 +286,7 @@ mod tests {
             can_hold: true,
             state: serde_json::json!({"combo": 0, "b2b": false, "under_attack": 0}),
             allow_stall: true,
-            burst_max: 1,
+            burst_max: 1.0,
             burst_credit: 0.0,
             opponent: None,
         };
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(value["start_y"], 20);
         assert_eq!(value["can_hold"], true);
         assert_eq!(value["allow_stall"], true);
-        assert_eq!(value["burst_max"], 1);
+        assert_eq!(value["burst_max"], 1.0);
         assert_eq!(value["burst_credit"], 0.0);
         assert!(value.get("opponent").is_none());
         let decoded: MoveParams = serde_json::from_value(value).unwrap();
@@ -337,7 +337,7 @@ mod tests {
             can_hold: true,
             state: Value::Null,
             allow_stall: true,
-            burst_max: 1,
+            burst_max: 1.0,
             burst_credit: 0.0,
             opponent: None,
         };
@@ -381,13 +381,25 @@ mod tests {
         .validate()
         .is_ok());
         assert!(MoveParams {
-            burst_max: 0,
+            burst_max: 1.5,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_ok());
+        assert!(MoveParams {
+            burst_max: 0.5,
             ..valid_move.clone()
         }
         .validate()
         .is_err());
         assert!(MoveParams {
-            burst_max: 4,
+            burst_max: 4.0,
+            ..valid_move.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(MoveParams {
+            burst_max: f64::NAN,
             ..valid_move.clone()
         }
         .validate()
