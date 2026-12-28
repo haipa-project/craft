@@ -75,6 +75,7 @@ pub trait PlatformRules {
         garbage_rng: &mut Mt19937_64,
     ) -> TurnOutcome;
     fn receive(battle: &mut Self::Battle, attack: u64);
+    fn banked_attack(battle: &Self::Battle) -> u64;
     fn engine_state(battle: &Self::Battle) -> Value;
     fn display_counters(battle: &Self::Battle) -> (i32, i32, i32);
     fn garbage_meter(battle: &Self::Battle) -> GarbageMeter;

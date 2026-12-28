@@ -190,6 +190,10 @@ impl PlatformRules for TojRules {
         receive(battle, attack)
     }
 
+    fn banked_attack(_battle: &Self::Battle) -> u64 {
+        0
+    }
+
     fn engine_state(battle: &Self::Battle) -> Value {
         engine_state(battle)
     }

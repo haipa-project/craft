@@ -82,6 +82,7 @@ struct PlayerRuntime<R: PlatformRules> {
     garbage_rng: Mt19937_64,
     battle: R::Battle,
     stats: PlayerResult,
+    raw_released: u64,
     last_clear: usize,
 }
 
@@ -95,8 +96,13 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             garbage_rng: Mt19937_64::new(mixed_seed(seed, 1)),
             battle: R::Battle::default(),
             stats: PlayerResult::default(),
+            raw_released: 0,
             last_clear: 0,
         }
+    }
+
+    fn sync_raw_attack(&mut self) {
+        self.stats.raw_attack = self.raw_released + R::banked_attack(&self.battle);
     }
 
     fn spawn_position(&self, piece: Piece) -> [i32; 2] {
@@ -203,7 +209,8 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         );
         self.stats.moves += 1;
         self.stats.attack += outcome.attack;
-        self.stats.raw_attack += outcome.raw_attack;
+        self.raw_released += outcome.raw_attack;
+        self.sync_raw_attack();
         self.stats.clear += clear as u64;
         if outcome.dead {
             self.stats.dead = true;
@@ -582,6 +589,23 @@ mod tests {
         assert!(snapshot.hold.is_some());
         assert!(snapshot.next.len() >= 4);
         assert_eq!(snapshot.moves, 0);
+    }
+
+    #[test]
+    fn io_raw_attack_credits_banked_surge() {
+        let mut player = PlayerRuntime::<IoRules>::new(7);
+        player.battle.b2b = 9;
+        player.raw_released = 30;
+        player.sync_raw_attack();
+        assert_eq!(player.stats.raw_attack, 38);
+        player.battle.b2b = 0;
+        player.raw_released = 68;
+        player.sync_raw_attack();
+        assert_eq!(player.stats.raw_attack, 68);
+        let mut toj = PlayerRuntime::<TojRules>::new(7);
+        toj.raw_released = 12;
+        toj.sync_raw_attack();
+        assert_eq!(toj.stats.raw_attack, 12);
     }
 
     #[test]

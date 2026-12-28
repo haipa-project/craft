@@ -159,6 +159,14 @@ pub fn attack_multiplier(base: f64, pieces: usize) -> f64 {
     base + pieces.saturating_sub(MARGIN_TIME_PIECES) as f64 * MARGIN_TIME_INCREASE
 }
 
+pub fn banked_surge(battle: &IoBattle) -> u64 {
+    if battle.rules.season != Season::Season2 || battle.b2b <= 4 {
+        return 0;
+    }
+    let multiplier = attack_multiplier(battle.rules.multiplier, battle.pieces.saturating_add(1));
+    (((battle.b2b - 1) as f64) * multiplier).floor().max(0.0) as u64
+}
+
 pub fn clears_garbage(cleared_rows: u64, garbage_height: i32) -> bool {
     if garbage_height <= 0 || cleared_rows == 0 {
         return false;
@@ -528,6 +536,10 @@ impl PlatformRules for IoRules {
         receive(battle, attack)
     }
 
+    fn banked_attack(battle: &Self::Battle) -> u64 {
+        banked_surge(battle)
+    }
+
     fn engine_state(battle: &Self::Battle) -> Value {
         engine_state(battle)
     }
@@ -829,6 +841,46 @@ mod tests {
         assert_eq!(brk.packet_count, 4);
         assert_eq!(&brk.packets[..4], &[1, 1, 2, 1]);
         assert_eq!(brk.value, 5);
+    }
+
+    #[test]
+    fn banked_surge_matches_broken_surge() {
+        let battle = IoBattle::default();
+        assert_eq!(banked_surge(&battle), 0);
+        let battle = IoBattle {
+            b2b: 4,
+            ..Default::default()
+        };
+        assert_eq!(banked_surge(&battle), 0);
+        let battle = IoBattle {
+            b2b: 5,
+            ..Default::default()
+        };
+        assert_eq!(banked_surge(&battle), 4);
+        let battle = IoBattle {
+            rules: IoConfig {
+                season: Season::Season1,
+                ..Default::default()
+            },
+            b2b: 9,
+            ..Default::default()
+        };
+        assert_eq!(banked_surge(&battle), 0);
+        let battle = IoBattle {
+            b2b: 9,
+            pieces: 999,
+            ..Default::default()
+        };
+        assert_eq!(banked_surge(&battle), 12);
+
+        let mut battle = IoBattle::default();
+        for _ in 0..9 {
+            attack(&mut battle, 4, Spin::None, false);
+        }
+        assert_eq!(banked_surge(&battle), 8);
+        let brk = attack(&mut battle, 3, Spin::None, false);
+        assert_eq!(&brk.packets[..3], &[3, 3, 2]);
+        assert_eq!(banked_surge(&battle), 0);
     }
 
     #[test]
