@@ -62,7 +62,7 @@ An explicit `--engine` passed when opening the TUI overrides the Shared selector
 
 ### Terminal output and TUI keys
 
-On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command.
+On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command. `tune --variant full|sep|simple` selects the covariance model (default `full`), and `--generations N` stops after N generations.
 
 Dashboard while browsing:
 
