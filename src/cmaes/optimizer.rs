@@ -203,12 +203,16 @@ impl Optimizer {
         for value in &mut z {
             *value = StandardNormal.sample(&mut self.rng);
         }
-        let mut x = vec![0.0; self.dim];
+        self.sample_offset(&z)
+    }
+
+    fn sample_offset(&self, z: &[f64]) -> Vec<f64> {
         let dim = self.dim;
+        let mut x = vec![0.0; dim];
         for (i, slot) in x.iter_mut().enumerate() {
             let mut value = 0.0;
             for (j, &zj) in z.iter().enumerate() {
-                value += self.b[j * dim + i] * self.d[j] * zj;
+                value += self.b[i * dim + j] * self.d[j] * zj;
             }
             *slot = self.mean[i] + self.sigma * value;
         }
@@ -693,6 +697,36 @@ mod tests {
         let mut first = Optimizer::new(5, 0.3, 4, seed(4)).unwrap();
         let mut second = Optimizer::new(5, 0.3, 4, seed(4)).unwrap();
         assert_eq!(first.ask(), second.ask());
+    }
+
+    #[test]
+    fn ask_transform_has_covariance_c() {
+        let mut optimizer = Optimizer::new(3, 1.0, 4, seed(11)).unwrap();
+        optimizer.c = vec![4.0, 1.0, 0.5, 1.0, 3.0, 0.2, 0.5, 0.2, 2.0];
+        optimizer.eigendecomposition();
+        let dim = optimizer.dim;
+        let mut transform = vec![0.0; dim * dim];
+        for j in 0..dim {
+            let mut z = vec![0.0; dim];
+            z[j] = 1.0;
+            let x = optimizer.sample_offset(&z);
+            for i in 0..dim {
+                transform[i * dim + j] = (x[i] - optimizer.mean[i]) / optimizer.sigma;
+            }
+        }
+        for i in 0..dim {
+            for j in 0..dim {
+                let mut covariance = 0.0;
+                for k in 0..dim {
+                    covariance += transform[i * dim + k] * transform[j * dim + k];
+                }
+                assert!(
+                    close(covariance, optimizer.c[i * dim + j], 1e-9),
+                    "covariance {i},{j}: {covariance} vs {}",
+                    optimizer.c[i * dim + j]
+                );
+            }
+        }
     }
 
     #[test]
