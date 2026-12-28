@@ -59,6 +59,26 @@ fn tui_rejects_plain_mode() {
 }
 
 #[test]
+fn tune_rejects_invalid_population_before_starting_engine() {
+    let output = Command::new(binary())
+        .args([
+            "tune",
+            "--population",
+            "1",
+            "--engine",
+            "/nonexistent/haipa_engine",
+        ])
+        .output()
+        .expect("run tune with invalid population");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("population must be at least 2"),
+        "unexpected stderr: {error}"
+    );
+}
+
+#[test]
 fn tune_rejects_invalid_anchor_count_before_starting_engine() {
     let output = Command::new(binary())
         .args([

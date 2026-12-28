@@ -65,6 +65,12 @@ struct TuneArgs {
     variant: Variant,
     #[arg(long, help = "Stop after this many generations")]
     generations: Option<usize>,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "CMA-ES population size; 0 or omitted uses the default"
+    )]
+    population: usize,
     #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
     threads: Option<usize>,
     #[arg(long, default_value_t = 8)]
@@ -283,6 +289,9 @@ fn run_tune(
     if args.generations == Some(0) {
         bail!("generations must be at least 1");
     }
+    if args.population == 1 {
+        bail!("population must be at least 2");
+    }
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
         bail!("position-start must be a finite number greater than 0");
     }
@@ -298,6 +307,7 @@ fn run_tune(
     let config = TunerConfig {
         platform: args.platform,
         variant: args.variant,
+        population: args.population,
         engine_binary: engine,
         threads,
         state_path: args.state,

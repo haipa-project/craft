@@ -1208,6 +1208,7 @@ fn run_rejects_invalid_reserve_before_spawning_engine() {
     let config = TunerConfig {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
+        population: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1235,6 +1236,7 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
     let config = TunerConfig {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
+        population: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1375,6 +1377,7 @@ fn engine_tuner_listen_matches_local() {
             TunerConfig {
                 platform: Platform::Botris,
                 variant: crate::cmaes::Variant::Full,
+                population: 0,
                 engine_binary: engine.clone(),
                 threads: 1,
                 state_path,
@@ -1456,6 +1459,7 @@ fn engine_tuner_resume_cancel_and_validation() {
         TunerConfig {
             platform: Platform::Botris,
             variant: crate::cmaes::Variant::Full,
+            population: 0,
             engine_binary: engine.clone(),
             threads: 1,
             state_path,

@@ -45,6 +45,7 @@ const BOARD_INTERVAL: Duration = Duration::from_millis(33);
 pub struct TunerConfig {
     pub platform: Platform,
     pub variant: Variant,
+    pub population: usize,
     pub engine_binary: PathBuf,
     pub threads: usize,
     pub state_path: PathBuf,
@@ -159,7 +160,14 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         None => reference.clone(),
     };
     let mut scales = default_scales(&center, &reference);
-    let population = DefaultPopulationSize(dim);
+    let population = if config.population == 0 {
+        DefaultPopulationSize(dim)
+    } else {
+        if config.population < 2 {
+            bail!("population must be at least 2");
+        }
+        config.population
+    };
     let observer =
         crate::progress::featured_board_observer(config.reporter.clone(), BOARD_INTERVAL);
     let mut server: Option<Arc<Server>> = None;
