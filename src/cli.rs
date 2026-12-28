@@ -71,6 +71,17 @@ struct TuneArgs {
         help = "CMA-ES population size; 0 or omitted uses the default"
     )]
     population: usize,
+    #[arg(
+        long,
+        help = "Increase re-evaluation rounds when candidate split-half reliability drops below 0.5"
+    )]
+    adaptive: bool,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Maximum matches per anchor with --adaptive; 0 uses 4x matches-per-anchor"
+    )]
+    max_matches_per_anchor: usize,
     #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
     threads: Option<usize>,
     #[arg(long, default_value_t = 8)]
@@ -292,6 +303,18 @@ fn run_tune(
     if args.population == 1 {
         bail!("population must be at least 2");
     }
+    if args.max_matches_per_anchor != 0 && !args.adaptive {
+        bail!("max-matches-per-anchor requires adaptive re-evaluation");
+    }
+    if args.adaptive && args.matches_per_anchor == 1 {
+        bail!("adaptive re-evaluation requires matches-per-anchor at least 2");
+    }
+    if args.adaptive
+        && args.max_matches_per_anchor != 0
+        && args.max_matches_per_anchor < args.matches_per_anchor
+    {
+        bail!("max-matches-per-anchor must be at least matches-per-anchor");
+    }
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
         bail!("position-start must be a finite number greater than 0");
     }
@@ -308,6 +331,8 @@ fn run_tune(
         platform: args.platform,
         variant: args.variant,
         population: args.population,
+        adaptive: args.adaptive,
+        max_matches_per_anchor: args.max_matches_per_anchor,
         engine_binary: engine,
         threads,
         state_path: args.state,

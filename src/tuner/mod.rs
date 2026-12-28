@@ -24,9 +24,10 @@ use crate::progress::{pieces_per_second, reporter_log_sink, Metric, Reporter, Sn
 use crate::theta::{validate_theta, write_theta};
 
 use logic::{
-    build_jobs, decode, default_scales, evaluations, format_g, make_seed_pairs, null_ceiling,
-    outcome_of, promote_anchors, record_outcome, reliability, seed_bytes, split_half, table,
-    win_rate_z, Anchor, JobTarget, Outcome, Row,
+    build_jobs, decode, default_scales, evaluations, format_g, history_match_total,
+    make_seed_pairs, next_matches_per_anchor, null_ceiling, outcome_of, promote_anchors,
+    record_outcome, reliability, seed_bytes, split_half, table, win_rate_z, Anchor, JobTarget,
+    Outcome, Row,
 };
 use state::{
     read_state, state_exists, validate_state, write_state, CheckpointContext, ExpectedState,
@@ -36,6 +37,7 @@ use state::{
 pub const DEFAULT_ANCHORS: usize = 8;
 pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 8;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
+pub const ADAPTIVE_MAX_FACTOR: usize = 4;
 pub const STATE_VERSION: u32 = 1;
 pub const METHOD_CMAES: &str = "cmaes";
 
@@ -52,6 +54,8 @@ pub struct TunerConfig {
     pub anchor_output: Option<PathBuf>,
     pub match_options: MatchOptions,
     pub matches_per_anchor: usize,
+    pub adaptive: bool,
+    pub max_matches_per_anchor: usize,
     pub anchors: usize,
     pub promote_cap: usize,
     pub position_start: f64,
@@ -116,6 +120,28 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         DEFAULT_MATCHES_PER_ANCHOR
     } else {
         config.matches_per_anchor
+    };
+    let adaptive = config.adaptive;
+    let max_matches_per_anchor = if adaptive {
+        if matches_per_anchor < 2 {
+            bail!("adaptive re-evaluation requires matches-per-anchor at least 2");
+        }
+        let max = if config.max_matches_per_anchor == 0 {
+            matches_per_anchor
+                .checked_mul(ADAPTIVE_MAX_FACTOR)
+                .context("max matches per anchor overflowed")?
+        } else {
+            config.max_matches_per_anchor
+        };
+        if max < matches_per_anchor {
+            bail!("max-matches-per-anchor must be at least matches-per-anchor");
+        }
+        max
+    } else {
+        if config.max_matches_per_anchor != 0 {
+            bail!("max-matches-per-anchor requires adaptive re-evaluation");
+        }
+        0
     };
     let promote_cap = config.promote_cap;
     let sigma0 = if config.position_start == 0.0 {
@@ -201,6 +227,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         app: 0.0,
     }];
     let mut generation = 0usize;
+    let mut history: Vec<usize> = Vec::new();
+    let mut next_generation_mpa = matches_per_anchor;
     let mut completed_generations = 0usize;
     let mut evaluations_so_far = 0usize;
     let mut pending: Option<Pending> = None;
@@ -215,6 +243,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             population,
             anchors: anchor_limit,
             matches_per_anchor,
+            adaptive,
+            max_matches_per_anchor,
             promote_cap,
             position_start: sigma0,
             center: &center,
@@ -232,6 +262,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         generation = state.run.generation;
         completed_generations = generation;
         evaluations_so_far = state.evaluations;
+        history = state.run.matches_per_anchor_history.clone();
+        next_generation_mpa = state.run.next_matches_per_anchor;
         pending = state.run.pending.clone();
         if let Some(resumed_pending) = &pending {
             anchors = resumed_pending.anchors.clone();
@@ -256,7 +288,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         Some(limit) => limit.to_string(),
     };
     config.reporter.log(&format!(
-        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} state={}",
+        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} adaptive={} max_matches_per_anchor={} state={}",
         config.platform,
         dim,
         config.variant,
@@ -265,6 +297,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         thread_count,
         generations_label,
         matches_per_anchor,
+        adaptive,
+        max_matches_per_anchor,
         config.state_path.display()
     ));
     config
@@ -285,15 +319,19 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         ));
     }
     let start = Instant::now();
-    let total_matches = match generations {
-        Some(limit) => evaluations(
-            limit,
-            population,
-            anchor_limit,
-            matches_per_anchor,
-            promote_cap,
-        ),
-        None => 0,
+    let total_matches = if adaptive {
+        0
+    } else {
+        match generations {
+            Some(limit) => evaluations(
+                limit,
+                population,
+                anchor_limit,
+                matches_per_anchor,
+                promote_cap,
+            ),
+            None => 0,
+        }
     };
     let counters = Counters {
         running: AtomicUsize::new(0),
@@ -315,27 +353,29 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             stopped_by_cancel = true;
             break;
         }
-        let (points, seeds, initial_outcomes) = if let Some(resumed_pending) = pending.take() {
-            generation = resumed_pending.generation;
-            anchors = resumed_pending.anchors;
-            (
-                resumed_pending.points,
-                resumed_pending.seeds,
-                resumed_pending.outcomes,
-            )
-        } else {
-            generation += 1;
-            let mut points = Vec::with_capacity(population);
-            for _ in 0..population {
-                points.push(optimizer.ask());
-            }
-            let seeds = make_seed_pairs(&mut training_rng, anchors.len() * matches_per_anchor);
-            (points, seeds, Vec::new())
-        };
+        let (points, seeds, initial_outcomes, effective_mpa) =
+            if let Some(resumed_pending) = pending.take() {
+                generation = resumed_pending.generation;
+                anchors = resumed_pending.anchors;
+                (
+                    resumed_pending.points,
+                    resumed_pending.seeds,
+                    resumed_pending.outcomes,
+                    resumed_pending.matches_per_anchor,
+                )
+            } else {
+                generation += 1;
+                let mut points = Vec::with_capacity(population);
+                for _ in 0..population {
+                    points.push(optimizer.ask());
+                }
+                let seeds = make_seed_pairs(&mut training_rng, anchors.len() * next_generation_mpa);
+                (points, seeds, Vec::new(), next_generation_mpa)
+            };
         let gen_now = generation;
         let generation_anchor_count = anchors.len();
-        let matches_per_candidate = generation_anchor_count * matches_per_anchor;
-        let anchor_matches = population * matches_per_anchor;
+        let matches_per_candidate = generation_anchor_count * effective_mpa;
+        let anchor_matches = population * effective_mpa;
         let mut candidate_thetas = Vec::with_capacity(population);
         for point in &points {
             let mut absolute = vec![0.0; dim];
@@ -350,7 +390,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             config.platform,
             &config.match_options,
             gen_now,
-            matches_per_anchor,
+            effective_mpa,
             &candidate_thetas,
             &anchor_thetas,
             &seeds,
@@ -371,13 +411,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                 missing.push(index);
             }
         }
-        let base_evaluations = evaluations(
-            gen_now - 1,
-            population,
-            anchor_limit,
-            matches_per_anchor,
-            promote_cap,
-        );
+        let base_evaluations = history_match_total(&history, population, anchor_limit, promote_cap)
+            .context("tuner evaluations overflowed")?;
         let missing_targets: Vec<(usize, JobTarget)> = missing
             .iter()
             .map(|&index| (index, targets[index]))
@@ -389,6 +424,9 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             population,
             anchors: anchor_limit,
             matches_per_anchor,
+            adaptive,
+            max_matches_per_anchor,
+            generation_matches_per_anchor: effective_mpa,
             promote_cap,
             position_start: sigma0,
             match_options: config.match_options.clone(),
@@ -403,6 +441,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             base_evaluations,
             points: points.clone(),
             seeds: seeds.clone(),
+            history: history.clone(),
         };
         let progress_state = Mutex::new(PendingProgress {
             rows,
@@ -573,13 +612,9 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         optimizer
             .tell(&solutions)
             .context("cannot update the optimizer")?;
-        let evaluations_now = evaluations(
-            gen_now,
-            population,
-            anchor_limit,
-            matches_per_anchor,
-            promote_cap,
-        );
+        history.push(effective_mpa);
+        let evaluations_now = history_match_total(&history, population, anchor_limit, promote_cap)
+            .context("tuner evaluations overflowed")?;
         counters.completed.store(evaluations_now, Ordering::Relaxed);
         counters
             .evaluations
@@ -618,7 +653,19 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             ("na".to_string(), "na".to_string())
         };
         let anchor_label = reliability(&rows[population..]);
-        let candidate_label = reliability(&rows[..population]);
+        let (_, candidate_split, candidate_has_split) = split_half(&rows[..population]);
+        let candidate_label = if candidate_has_split {
+            format!("{candidate_split:.3}")
+        } else {
+            "na".to_string()
+        };
+        let next_mpa = if adaptive {
+            let reliability = candidate_has_split.then_some(candidate_split);
+            next_matches_per_anchor(effective_mpa, max_matches_per_anchor, reliability)
+        } else {
+            effective_mpa
+        };
+        next_generation_mpa = next_mpa;
         let final_state = TunerState {
             version: STATE_VERSION,
             method: METHOD_CMAES.to_string(),
@@ -626,6 +673,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             population,
             anchors: anchor_limit,
             matches_per_anchor,
+            adaptive,
+            max_matches_per_anchor,
             promote_cap,
             position_start: sigma0,
             match_options: config.match_options.clone(),
@@ -639,12 +688,14 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                 offset: offset.clone(),
                 anchors: anchors.clone(),
                 generation: gen_now,
+                next_matches_per_anchor: next_mpa,
+                matches_per_anchor_history: history.clone(),
                 pending: None,
             },
         };
         write_state(&config.state_path, &final_state)?;
         config.reporter.log(&format!(
-            "generation={} anchors={} top_winrate={:.6} top_app={:.6} top_score={} sigma={} axis_ratio={} evaluations={} seconds={:.3} null_ceiling={:.6} top_z={:.3} rank_rho={} split_half={} anchor_half={} candidate_half={}",
+            "generation={} anchors={} top_winrate={:.6} top_app={:.6} top_score={} sigma={} axis_ratio={} evaluations={} mpa={} next_mpa={} seconds={:.3} null_ceiling={:.6} top_z={:.3} rank_rho={} split_half={} anchor_half={} candidate_half={}",
             gen_now,
             generation_anchor_count,
             win_rates[top],
@@ -653,6 +704,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             format_g(finished_sigma, 6),
             format_g(finished_axis_ratio, 6),
             evaluations_now,
+            effective_mpa,
+            next_mpa,
             seconds,
             ceiling,
             top_z,
@@ -674,6 +727,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             Metric::new("sigma", format_g(finished_sigma, 6)),
             Metric::new("axis ratio", format_g(finished_axis_ratio, 6)),
             Metric::new("evaluations", evaluations_now.to_string()),
+            Metric::new("mpa", effective_mpa.to_string()),
             Metric::new("seconds", format!("{:.3}", seconds)),
         ];
         let candidate_table = table(&rows[..population], "c", matches_per_candidate);

@@ -2076,6 +2076,8 @@ fn build_tuner_config(
         platform: shared.platform,
         variant: crate::cmaes::Variant::Full,
         population: 0,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         engine_binary: engine,
         threads: prefs.threads.unwrap_or(0),
         state_path: PathBuf::from(prefs.state.trim()),

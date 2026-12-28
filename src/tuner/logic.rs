@@ -128,6 +128,37 @@ pub(crate) fn generation_anchors(
     anchor_limit.min(1usize.saturating_add(growth))
 }
 
+pub(crate) const ADAPTIVE_RELIABILITY_LOW: f64 = 0.5;
+
+pub(crate) fn next_matches_per_anchor(
+    current: usize,
+    max_matches_per_anchor: usize,
+    reliability: Option<f64>,
+) -> usize {
+    match reliability {
+        Some(value) if value.is_finite() && value >= ADAPTIVE_RELIABILITY_LOW => current,
+        _ => current.saturating_mul(2).min(max_matches_per_anchor),
+    }
+}
+
+pub(crate) fn history_match_total(
+    history: &[usize],
+    population: usize,
+    anchor_limit: usize,
+    promote_cap: usize,
+) -> Option<usize> {
+    let mut total = 0usize;
+    for (index, &matches_per_anchor) in history.iter().enumerate() {
+        let generation = index + 1;
+        let anchors = generation_anchors(generation, anchor_limit, population, promote_cap);
+        let count = population
+            .checked_mul(anchors)?
+            .checked_mul(matches_per_anchor)?;
+        total = total.checked_add(count)?;
+    }
+    Some(total)
+}
+
 pub(crate) fn evaluations(
     generations: usize,
     population: usize,

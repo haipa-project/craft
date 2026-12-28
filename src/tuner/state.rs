@@ -10,7 +10,7 @@ use crate::game::MatchOptions;
 use crate::platform::Platform;
 use crate::theta::validate_theta;
 
-use super::logic::{evaluations, generation_anchors, Anchor, Outcome};
+use super::logic::{generation_anchors, history_match_total, Anchor, Outcome};
 use super::{METHOD_CMAES, STATE_VERSION};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -21,6 +21,10 @@ pub(crate) struct TunerState {
     pub(crate) population: usize,
     pub(crate) anchors: usize,
     pub(crate) matches_per_anchor: usize,
+    #[serde(default)]
+    pub(crate) adaptive: bool,
+    #[serde(default)]
+    pub(crate) max_matches_per_anchor: usize,
     pub(crate) promote_cap: usize,
     pub(crate) position_start: f64,
     pub(crate) match_options: MatchOptions,
@@ -38,6 +42,10 @@ pub(crate) struct RunState {
     pub(crate) offset: Vec<f64>,
     pub(crate) anchors: Vec<Anchor>,
     pub(crate) generation: usize,
+    #[serde(default)]
+    pub(crate) next_matches_per_anchor: usize,
+    #[serde(default)]
+    pub(crate) matches_per_anchor_history: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<Pending>,
 }
@@ -49,6 +57,8 @@ pub(crate) struct Pending {
     pub(crate) anchors: Vec<Anchor>,
     pub(crate) seeds: Vec<[u64; 2]>,
     pub(crate) outcomes: Vec<Outcome>,
+    #[serde(default)]
+    pub(crate) matches_per_anchor: usize,
 }
 
 pub(crate) struct ExpectedState<'a> {
@@ -57,6 +67,8 @@ pub(crate) struct ExpectedState<'a> {
     pub(crate) population: usize,
     pub(crate) anchors: usize,
     pub(crate) matches_per_anchor: usize,
+    pub(crate) adaptive: bool,
+    pub(crate) max_matches_per_anchor: usize,
     pub(crate) promote_cap: usize,
     pub(crate) position_start: f64,
     pub(crate) center: &'a [f64],
@@ -71,6 +83,9 @@ pub(crate) struct CheckpointContext {
     pub(crate) population: usize,
     pub(crate) anchors: usize,
     pub(crate) matches_per_anchor: usize,
+    pub(crate) adaptive: bool,
+    pub(crate) max_matches_per_anchor: usize,
+    pub(crate) generation_matches_per_anchor: usize,
     pub(crate) promote_cap: usize,
     pub(crate) position_start: f64,
     pub(crate) match_options: MatchOptions,
@@ -85,6 +100,7 @@ pub(crate) struct CheckpointContext {
     pub(crate) base_evaluations: usize,
     pub(crate) points: Vec<Vec<f64>>,
     pub(crate) seeds: Vec<[u64; 2]>,
+    pub(crate) history: Vec<usize>,
 }
 
 impl CheckpointContext {
@@ -99,6 +115,7 @@ impl CheckpointContext {
             anchors: self.pool.clone(),
             seeds: self.seeds.clone(),
             outcomes: outcomes.to_vec(),
+            matches_per_anchor: self.generation_matches_per_anchor,
         };
         Ok(TunerState {
             version: STATE_VERSION,
@@ -107,6 +124,8 @@ impl CheckpointContext {
             population: self.population,
             anchors: self.anchors,
             matches_per_anchor: self.matches_per_anchor,
+            adaptive: self.adaptive,
+            max_matches_per_anchor: self.max_matches_per_anchor,
             promote_cap: self.promote_cap,
             position_start: self.position_start,
             match_options: self.match_options.clone(),
@@ -120,6 +139,8 @@ impl CheckpointContext {
                 offset: self.offset.clone(),
                 anchors: self.pool.clone(),
                 generation: self.generation - 1,
+                next_matches_per_anchor: self.generation_matches_per_anchor,
+                matches_per_anchor_history: self.history.clone(),
                 pending: Some(pending),
             },
         })
@@ -145,10 +166,30 @@ pub(crate) fn state_exists(path: &Path) -> Result<bool> {
     }
 }
 
+fn migrate_legacy_state(mut state: TunerState) -> TunerState {
+    if state.adaptive {
+        return state;
+    }
+    let base = state.matches_per_anchor;
+    if state.run.matches_per_anchor_history.is_empty() && state.run.generation > 0 {
+        state.run.matches_per_anchor_history = vec![base; state.run.generation];
+    }
+    if state.run.next_matches_per_anchor == 0 {
+        state.run.next_matches_per_anchor = base;
+    }
+    if let Some(pending) = &mut state.run.pending {
+        if pending.matches_per_anchor == 0 {
+            pending.matches_per_anchor = base;
+        }
+    }
+    state
+}
+
 pub(crate) fn read_state(path: &Path) -> Result<TunerState> {
     let data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    serde_json::from_slice(&data)
-        .with_context(|| format!("cannot parse tuner state {}", path.display()))
+    let state: TunerState = serde_json::from_slice(&data)
+        .with_context(|| format!("cannot parse tuner state {}", path.display()))?;
+    Ok(migrate_legacy_state(state))
 }
 
 pub(crate) fn write_state(path: &Path, state: &TunerState) -> Result<()> {
@@ -196,6 +237,20 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
             "state matches per anchor {}, want {}",
             state.matches_per_anchor,
             expected.matches_per_anchor
+        );
+    }
+    if state.adaptive != expected.adaptive {
+        bail!(
+            "state adaptive {}, want {}",
+            state.adaptive,
+            expected.adaptive
+        );
+    }
+    if state.max_matches_per_anchor != expected.max_matches_per_anchor {
+        bail!(
+            "state max matches per anchor {}, want {}",
+            state.max_matches_per_anchor,
+            expected.max_matches_per_anchor
         );
     }
     if state.promote_cap != expected.promote_cap {
@@ -262,6 +317,73 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
     }
     if state.run.offset.iter().any(|value| !value.is_finite()) {
         bail!("state offset contains non-finite values");
+    }
+    let base_matches_per_anchor = expected.matches_per_anchor;
+    let max_matches_per_anchor = expected.max_matches_per_anchor;
+    let history = &state.run.matches_per_anchor_history;
+    if history.len() != state.run.generation {
+        bail!(
+            "state matches per anchor history has {} entries, want {}",
+            history.len(),
+            state.run.generation
+        );
+    }
+    let mut previous_matches_per_anchor = base_matches_per_anchor;
+    for (index, &matches_per_anchor) in history.iter().enumerate() {
+        if expected.adaptive {
+            if matches_per_anchor < base_matches_per_anchor
+                || matches_per_anchor > max_matches_per_anchor
+            {
+                bail!(
+                    "state matches per anchor history {index} has {matches_per_anchor}, want {base_matches_per_anchor}..={max_matches_per_anchor}"
+                );
+            }
+            if index == 0 {
+                if matches_per_anchor != base_matches_per_anchor {
+                    bail!(
+                        "state initial matches per anchor {matches_per_anchor}, want {base_matches_per_anchor}"
+                    );
+                }
+            } else if matches_per_anchor != previous_matches_per_anchor
+                && matches_per_anchor
+                    != previous_matches_per_anchor
+                        .saturating_mul(2)
+                        .min(max_matches_per_anchor)
+            {
+                bail!(
+                    "state matches per anchor history {index} transitions {previous_matches_per_anchor} to {matches_per_anchor}"
+                );
+            }
+        } else if matches_per_anchor != base_matches_per_anchor {
+            bail!(
+                "state matches per anchor history {index} has {matches_per_anchor}, want {base_matches_per_anchor}"
+            );
+        }
+        previous_matches_per_anchor = matches_per_anchor;
+    }
+    let next_matches_per_anchor = state.run.next_matches_per_anchor;
+    if expected.adaptive {
+        if next_matches_per_anchor < base_matches_per_anchor
+            || next_matches_per_anchor > max_matches_per_anchor
+        {
+            bail!(
+                "state next matches per anchor {next_matches_per_anchor}, want {base_matches_per_anchor}..={max_matches_per_anchor}"
+            );
+        }
+        if next_matches_per_anchor != previous_matches_per_anchor
+            && next_matches_per_anchor
+                != previous_matches_per_anchor
+                    .saturating_mul(2)
+                    .min(max_matches_per_anchor)
+        {
+            bail!(
+                "state next matches per anchor {next_matches_per_anchor} does not follow {previous_matches_per_anchor}"
+            );
+        }
+    } else if next_matches_per_anchor != base_matches_per_anchor {
+        bail!(
+            "state next matches per anchor {next_matches_per_anchor}, want {base_matches_per_anchor}"
+        );
     }
     let Some(next_generation) = state.run.generation.checked_add(1) else {
         bail!("state generation is too large");
@@ -348,8 +470,15 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
                 bail!("state pending anchor {index} does not match the saved anchor pool");
             }
         }
+        if pending.matches_per_anchor != next_matches_per_anchor {
+            bail!(
+                "state pending matches per anchor {}, want {}",
+                pending.matches_per_anchor,
+                next_matches_per_anchor
+            );
+        }
         let expected_seeds = pending_anchors
-            .checked_mul(expected.matches_per_anchor)
+            .checked_mul(pending.matches_per_anchor)
             .context("state pending seed count is too large")?;
         if pending.seeds.len() != expected_seeds {
             bail!(
@@ -361,7 +490,7 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
         let expected_outcomes = expected
             .population
             .checked_mul(pending_anchors)
-            .and_then(|value| value.checked_mul(expected.matches_per_anchor))
+            .and_then(|value| value.checked_mul(pending.matches_per_anchor))
             .context("state pending outcome count is too large")?;
         if pending.outcomes.len() != expected_outcomes {
             bail!(
@@ -383,13 +512,14 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
             .iter()
             .filter(|outcome| outcome.done)
             .count();
-        let base = evaluations(
-            state.run.generation,
+        let Some(base) = history_match_total(
+            history,
             expected.population,
             expected.anchors,
-            expected.matches_per_anchor,
             expected.promote_cap,
-        );
+        ) else {
+            bail!("state evaluations overflow");
+        };
         let Some(want) = base.checked_add(pending_done) else {
             bail!("state evaluations overflow");
         };
@@ -401,13 +531,14 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
             );
         }
     } else {
-        let want = evaluations(
-            state.run.generation,
+        let Some(want) = history_match_total(
+            history,
             expected.population,
             expected.anchors,
-            expected.matches_per_anchor,
             expected.promote_cap,
-        );
+        ) else {
+            bail!("state evaluations overflow");
+        };
         if state.evaluations != want {
             bail!("state evaluations {}, want {}", state.evaluations, want);
         }

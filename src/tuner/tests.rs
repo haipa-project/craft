@@ -7,9 +7,10 @@ use std::time::Duration;
 use rand::RngCore;
 
 use super::logic::{
-    build_jobs, decode, default_scales, evaluations, format_g, generation_anchors, make_seed_pairs,
-    null_ceiling, outcome_of, promote_anchors, record_outcome, reliability, seed_bytes, spearman,
-    split_half, table, win_rate_z, Anchor, Half, JobTarget, Outcome, Row,
+    build_jobs, decode, default_scales, evaluations, format_g, generation_anchors,
+    history_match_total, make_seed_pairs, next_matches_per_anchor, null_ceiling, outcome_of,
+    promote_anchors, record_outcome, reliability, seed_bytes, spearman, split_half, table,
+    win_rate_z, Anchor, Half, JobTarget, Outcome, Row,
 };
 use super::state::{
     read_state, validate_state, write_state, CheckpointContext, ExpectedState, Pending, RunState,
@@ -71,6 +72,8 @@ fn sample_state() -> TunerState {
         population: POP,
         anchors: LIMIT,
         matches_per_anchor: MPA,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -84,12 +87,15 @@ fn sample_state() -> TunerState {
             offset: vec![0.0; DIM],
             anchors: anchor_pool.clone(),
             generation: 0,
+            next_matches_per_anchor: MPA,
+            matches_per_anchor_history: Vec::new(),
             pending: Some(Pending {
                 generation: 1,
                 points,
                 anchors: anchor_pool,
                 seeds,
                 outcomes,
+                matches_per_anchor: MPA,
             }),
         },
     }
@@ -102,6 +108,8 @@ fn sample_expected<'a>(center: &'a [f64], options: &'a MatchOptions) -> Expected
         population: POP,
         anchors: LIMIT,
         matches_per_anchor: MPA,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         center,
@@ -229,6 +237,38 @@ fn evaluations_uses_actual_anchor_counts() {
             "{generations} generations of {population} x {limit} x {mpa} cap {cap}"
         );
     }
+}
+
+#[test]
+fn adaptive_reevaluation_doubles_until_max_and_stays_when_reliable() {
+    assert_eq!(next_matches_per_anchor(2, 8, Some(0.9)), 2);
+    assert_eq!(next_matches_per_anchor(2, 8, Some(0.5)), 2);
+    assert_eq!(next_matches_per_anchor(2, 8, Some(0.49)), 4);
+    assert_eq!(next_matches_per_anchor(2, 8, None), 4);
+    assert_eq!(next_matches_per_anchor(4, 8, Some(f64::NAN)), 8);
+    assert_eq!(next_matches_per_anchor(4, 8, Some(f64::INFINITY)), 8);
+    assert_eq!(next_matches_per_anchor(6, 8, Some(0.0)), 8);
+    assert_eq!(next_matches_per_anchor(8, 8, Some(-1.0)), 8);
+    assert_eq!(next_matches_per_anchor(8, 8, Some(0.9)), 8);
+}
+
+#[test]
+fn history_match_total_matches_generation_anchor_growth() {
+    assert_eq!(history_match_total(&[], 4, 2, 0), Some(0));
+    assert_eq!(
+        history_match_total(&[1], 4, 2, 0),
+        Some(4 * generation_anchors(1, 2, 4, 0))
+    );
+    assert_eq!(
+        history_match_total(&[2, 4, 2], 4, 2, 0),
+        Some(
+            4 * generation_anchors(1, 2, 4, 0) * 2
+                + 4 * generation_anchors(2, 2, 4, 0) * 4
+                + 4 * generation_anchors(3, 2, 4, 0) * 2
+        )
+    );
+    assert_eq!(history_match_total(&[1, 1], 2, 3, 1), Some(2 + 4));
+    assert_eq!(history_match_total(&[usize::MAX], 2, 2, 0), None);
 }
 
 #[test]
@@ -805,6 +845,9 @@ fn pending_state_validates_and_round_trips_bytes() {
         population: parsed.population,
         anchors: parsed.anchors,
         matches_per_anchor: parsed.matches_per_anchor,
+        adaptive: parsed.adaptive,
+        max_matches_per_anchor: parsed.max_matches_per_anchor,
+        generation_matches_per_anchor: pending.matches_per_anchor,
         promote_cap: parsed.promote_cap,
         position_start: parsed.position_start,
         match_options: parsed.match_options.clone(),
@@ -825,6 +868,7 @@ fn pending_state_validates_and_round_trips_bytes() {
         ),
         points: pending.points.clone(),
         seeds: pending.seeds.clone(),
+        history: parsed.run.matches_per_anchor_history.clone(),
     };
     let rebuilt = context.build(&pending.outcomes, done).unwrap();
     assert_eq!(serde_json::to_vec(&rebuilt).unwrap(), bytes);
@@ -1086,6 +1130,8 @@ fn completed_state_validates_evaluations_and_pool() {
         population: POP,
         anchors: LIMIT,
         matches_per_anchor: MPA,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -1099,6 +1145,8 @@ fn completed_state_validates_evaluations_and_pool() {
             offset: vec![0.0; DIM],
             anchors,
             generation: 1,
+            next_matches_per_anchor: MPA,
+            matches_per_anchor_history: vec![MPA],
             pending: None,
         },
     };
@@ -1159,6 +1207,8 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         population: POP,
         anchors: 8,
         matches_per_anchor: MPA,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -1172,12 +1222,15 @@ fn state_validation_uses_capped_pending_anchor_counts() {
             offset: vec![0.0; DIM],
             anchors: pool.clone(),
             generation: 1,
+            next_matches_per_anchor: MPA,
+            matches_per_anchor_history: vec![MPA],
             pending: Some(Pending {
                 generation: 2,
                 points,
                 anchors: pool,
                 seeds,
                 outcomes,
+                matches_per_anchor: MPA,
             }),
         },
     };
@@ -1188,6 +1241,8 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         population: POP,
         anchors: 8,
         matches_per_anchor: MPA,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: SIGMA,
         center: &center,
@@ -1204,11 +1259,213 @@ fn state_validation_uses_capped_pending_anchor_counts() {
 }
 
 #[test]
+fn adaptive_state_validation_tracks_history_and_transitions() {
+    let center = sample_center();
+    let options = MatchOptions::default();
+    let expected = ExpectedState {
+        platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
+        population: POP,
+        anchors: LIMIT,
+        matches_per_anchor: 2,
+        adaptive: true,
+        max_matches_per_anchor: 8,
+        promote_cap: CAP,
+        position_start: SIGMA,
+        center: &center,
+        match_options: &options,
+        dim: DIM,
+        generations: Some(3),
+    };
+    let mut state = sample_state();
+    state.matches_per_anchor = 2;
+    state.adaptive = true;
+    state.max_matches_per_anchor = 8;
+    state.run.next_matches_per_anchor = 2;
+    state.run.matches_per_anchor_history = Vec::new();
+    let pending = state.run.pending.as_mut().unwrap();
+    pending.matches_per_anchor = 2;
+    let mut rng = make_training_rng(7);
+    pending.seeds = make_seed_pairs(&mut rng, 2);
+    pending.outcomes = vec![Outcome::default(); POP * 2];
+    state.evaluations = 0;
+    assert_eq!(validate_state(&state, &expected).unwrap(), 0);
+
+    let failures: Vec<(&str, StateMutation)> = vec![
+        (
+            "adaptive flag",
+            Box::new(|state| {
+                state.adaptive = false;
+                state.max_matches_per_anchor = 0;
+            }),
+        ),
+        (
+            "max matches per anchor",
+            Box::new(|state| state.max_matches_per_anchor = 16),
+        ),
+        (
+            "next matches per anchor jump",
+            Box::new(|state| state.run.next_matches_per_anchor = 4),
+        ),
+        (
+            "pending matches per anchor mismatch",
+            Box::new(|state| state.run.pending.as_mut().unwrap().matches_per_anchor = 4),
+        ),
+        (
+            "pending seeds for adaptive matches",
+            Box::new(|state| {
+                state.run.pending.as_mut().unwrap().seeds.pop();
+            }),
+        ),
+        (
+            "pending outcomes for adaptive matches",
+            Box::new(|state| {
+                state.run.pending.as_mut().unwrap().outcomes.pop();
+            }),
+        ),
+        (
+            "history length",
+            Box::new(|state| state.run.matches_per_anchor_history = vec![2]),
+        ),
+    ];
+    for (name, mutate) in failures {
+        let mut broken = state.clone();
+        mutate(&mut broken);
+        assert!(
+            validate_state(&broken, &expected).is_err(),
+            "{name} accepted"
+        );
+    }
+
+    let mut optimizer = Optimizer::restore_state(state.run.optimizer.clone()).unwrap();
+    let points: Vec<Vec<f64>> = (0..POP).map(|_| optimizer.ask()).collect();
+    let solutions: Vec<crate::cmaes::Solution> = points
+        .iter()
+        .map(|point| crate::cmaes::Solution {
+            params: point.clone(),
+            value: 0.0,
+        })
+        .collect();
+    optimizer.tell(&solutions).unwrap();
+    let mut completed = state.clone();
+    completed.run.pending = None;
+    completed.run.optimizer = optimizer.save_state();
+    completed.run.generation = 1;
+    completed.run.matches_per_anchor_history = vec![2];
+    completed.run.next_matches_per_anchor = 4;
+    let first_anchor = completed.run.anchors[0].clone();
+    completed.run.anchors = vec![
+        first_anchor,
+        Anchor {
+            theta: vec![1.5, 2.0, 3.0],
+            score: 0.5,
+            app: 0.2,
+        },
+    ];
+    completed.evaluations = POP * 2;
+    assert!(validate_state(&completed, &expected).is_ok());
+
+    let completed_failures: Vec<(&str, StateMutation)> = vec![
+        (
+            "initial history mpa",
+            Box::new(|state| state.run.matches_per_anchor_history = vec![3]),
+        ),
+        (
+            "next mpa not doubled",
+            Box::new(|state| state.run.next_matches_per_anchor = 3),
+        ),
+        (
+            "next mpa over-doubled",
+            Box::new(|state| state.run.next_matches_per_anchor = 8),
+        ),
+        (
+            "completed evaluations",
+            Box::new(|state| state.evaluations += 1),
+        ),
+    ];
+    for (name, mutate) in completed_failures {
+        let mut broken = completed.clone();
+        mutate(&mut broken);
+        assert!(
+            validate_state(&broken, &expected).is_err(),
+            "{name} accepted"
+        );
+    }
+    assert!(validate_state(&completed, &sample_expected(&center, &options)).is_err());
+}
+
+#[test]
+fn read_state_migrates_legacy_fixed_states() {
+    let center = sample_center();
+    let options = MatchOptions::default();
+    let expected = sample_expected(&center, &options);
+    let directory = tempfile::tempdir().unwrap();
+
+    let mut pending_value = serde_json::to_value(sample_state()).unwrap();
+    let object = pending_value.as_object_mut().unwrap();
+    object.remove("adaptive");
+    object.remove("max_matches_per_anchor");
+    let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
+    run.remove("next_matches_per_anchor");
+    run.remove("matches_per_anchor_history");
+    run.get_mut("pending")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("matches_per_anchor");
+    let pending_path = directory.path().join("legacy_pending.json");
+    std::fs::write(&pending_path, serde_json::to_vec(&pending_value).unwrap()).unwrap();
+    let pending = read_state(&pending_path).unwrap();
+    assert!(!pending.adaptive);
+    assert_eq!(pending.run.next_matches_per_anchor, MPA);
+    assert!(pending.run.matches_per_anchor_history.is_empty());
+    assert_eq!(
+        pending.run.pending.as_ref().unwrap().matches_per_anchor,
+        MPA
+    );
+    assert_eq!(validate_state(&pending, &expected).unwrap(), 0);
+
+    let mut completed = sample_state();
+    completed.run.pending = None;
+    completed.run.generation = 1;
+    completed.run.optimizer.gen = 1;
+    let first_anchor = completed.run.anchors[0].clone();
+    completed.run.anchors = vec![
+        first_anchor,
+        Anchor {
+            theta: vec![1.5, 2.0, 3.0],
+            score: 0.5,
+            app: 0.2,
+        },
+    ];
+    completed.evaluations = POP * MPA;
+    let mut completed_value = serde_json::to_value(&completed).unwrap();
+    let object = completed_value.as_object_mut().unwrap();
+    object.remove("adaptive");
+    object.remove("max_matches_per_anchor");
+    let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
+    run.remove("next_matches_per_anchor");
+    run.remove("matches_per_anchor_history");
+    let completed_path = directory.path().join("legacy_completed.json");
+    std::fs::write(
+        &completed_path,
+        serde_json::to_vec(&completed_value).unwrap(),
+    )
+    .unwrap();
+    let migrated = read_state(&completed_path).unwrap();
+    assert_eq!(migrated.run.next_matches_per_anchor, MPA);
+    assert_eq!(migrated.run.matches_per_anchor_history, vec![MPA]);
+    assert_eq!(validate_state(&migrated, &expected).unwrap(), 0);
+}
+
+#[test]
 fn run_rejects_invalid_reserve_before_spawning_engine() {
     let config = TunerConfig {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
         population: 0,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1237,6 +1494,8 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
         population: 0,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1257,6 +1516,49 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
     };
     let error = run(config).unwrap_err();
     assert_eq!(error.to_string(), "position start must be positive");
+}
+
+#[test]
+fn run_rejects_invalid_adaptive_configuration_before_spawning_engine() {
+    let base = |adaptive: bool, matches_per_anchor: usize, max: usize| TunerConfig {
+        platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
+        population: 0,
+        adaptive,
+        max_matches_per_anchor: max,
+        engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
+        threads: 1,
+        state_path: PathBuf::from("unused.json"),
+        anchor_output: None,
+        match_options: MatchOptions::default(),
+        matches_per_anchor,
+        anchors: 1,
+        promote_cap: 0,
+        position_start: DEFAULT_POSITION_START,
+        seed: 1,
+        center: None,
+        anchor: None,
+        generations: Some(1),
+        listen: None,
+        reserve: None,
+        reporter: Arc::new(DiscardReporter),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let error = run(base(true, 1, 2)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "adaptive re-evaluation requires matches-per-anchor at least 2"
+    );
+    let error = run(base(false, 2, 4)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "max-matches-per-anchor requires adaptive re-evaluation"
+    );
+    let error = run(base(true, 4, 2)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "max-matches-per-anchor must be at least matches-per-anchor"
+    );
 }
 
 #[derive(Default)]
@@ -1351,6 +1653,8 @@ fn engine_expected<'a>(
         population,
         anchors: 3,
         matches_per_anchor: 1,
+        adaptive: false,
+        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: DEFAULT_POSITION_START,
         center: default_theta,
@@ -1378,6 +1682,8 @@ fn engine_tuner_listen_matches_local() {
                 platform: Platform::Botris,
                 variant: crate::cmaes::Variant::Full,
                 population: 0,
+                adaptive: false,
+                max_matches_per_anchor: 0,
                 engine_binary: engine.clone(),
                 threads: 1,
                 state_path,
@@ -1460,6 +1766,8 @@ fn engine_tuner_resume_cancel_and_validation() {
             platform: Platform::Botris,
             variant: crate::cmaes::Variant::Full,
             population: 0,
+            adaptive: false,
+            max_matches_per_anchor: 0,
             engine_binary: engine.clone(),
             threads: 1,
             state_path,
@@ -1734,4 +2042,125 @@ fn engine_tuner_resume_cancel_and_validation() {
         mutate(&mut config);
         assert!(run(config).is_err(), "state mismatch {name} accepted");
     }
+}
+
+#[test]
+fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
+    let Some(engine) = available_engine() else {
+        eprintln!("skipping engine tuner test: set HAIPA_ENGINE to a haipa_engine binary");
+        return;
+    };
+    let handshake = probe_engine(&engine).unwrap();
+    let info = handshake.platform(Platform::Botris).unwrap();
+    let dim = info.theta_dim;
+    let default_theta = info.default_theta.clone();
+    let population = 4;
+    let options = MatchOptions {
+        moves: 8,
+        budget: 2,
+        ..MatchOptions::default()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let state_path = directory.path().join("adaptive.json");
+    let make_config = |state_path: PathBuf,
+                       adaptive: bool,
+                       max_matches_per_anchor: usize,
+                       reporter: Arc<dyn Reporter>|
+     -> TunerConfig {
+        TunerConfig {
+            platform: Platform::Botris,
+            variant: crate::cmaes::Variant::Full,
+            population,
+            adaptive,
+            max_matches_per_anchor,
+            engine_binary: engine.clone(),
+            threads: 1,
+            state_path,
+            anchor_output: None,
+            match_options: options.clone(),
+            matches_per_anchor: 2,
+            anchors: 2,
+            promote_cap: 0,
+            position_start: DEFAULT_POSITION_START,
+            seed: 1,
+            center: None,
+            anchor: None,
+            generations: Some(3),
+            listen: None,
+            reserve: None,
+            reporter,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    };
+    let reporter = Arc::new(RecordingReporter::default());
+    let outcome = run(make_config(state_path.clone(), true, 4, reporter.clone())).unwrap();
+    assert_eq!(outcome.generations, 3);
+    let state = read_state(&state_path).unwrap();
+    assert!(state.adaptive);
+    assert_eq!(state.max_matches_per_anchor, 4);
+    assert_eq!(state.run.generation, 3);
+    assert_eq!(state.run.matches_per_anchor_history.len(), 3);
+    assert_eq!(state.run.matches_per_anchor_history[0], 2);
+    for pair in state.run.matches_per_anchor_history.windows(2) {
+        assert!(pair[1] == pair[0] || pair[1] == (pair[0] * 2).min(4));
+    }
+    let last = *state.run.matches_per_anchor_history.last().unwrap();
+    let next = state.run.next_matches_per_anchor;
+    assert!(next == last || next == (last * 2).min(4));
+    let total =
+        history_match_total(&state.run.matches_per_anchor_history, population, 2, 0).unwrap();
+    assert_eq!(state.evaluations, total);
+    assert_eq!(outcome.evaluations, total);
+    let expected = ExpectedState {
+        platform: Platform::Botris,
+        variant: crate::cmaes::Variant::Full,
+        population,
+        anchors: 2,
+        matches_per_anchor: 2,
+        adaptive: true,
+        max_matches_per_anchor: 4,
+        promote_cap: 0,
+        position_start: DEFAULT_POSITION_START,
+        center: &default_theta,
+        match_options: &options,
+        dim,
+        generations: Some(3),
+    };
+    validate_state(&state, &expected).unwrap();
+    {
+        let logs = reporter.logs.lock().unwrap();
+        let generations: Vec<&String> = logs
+            .iter()
+            .filter(|line| line.starts_with("generation="))
+            .collect();
+        assert_eq!(generations.len(), 3);
+        assert!(generations.iter().all(|line| line.contains(" mpa=")));
+        assert!(generations.iter().all(|line| line.contains(" next_mpa=")));
+    }
+    let state_bytes = std::fs::read(&state_path).unwrap();
+    let already = run(make_config(
+        state_path.clone(),
+        true,
+        4,
+        Arc::new(DiscardReporter),
+    ))
+    .unwrap();
+    assert_eq!(already.evaluations, total);
+    assert_eq!(already.generations, 3);
+    assert_eq!(already.anchor, outcome.anchor);
+    assert_eq!(std::fs::read(&state_path).unwrap(), state_bytes);
+    assert!(run(make_config(
+        state_path.clone(),
+        false,
+        0,
+        Arc::new(DiscardReporter),
+    ))
+    .is_err());
+    assert!(run(make_config(
+        state_path.clone(),
+        true,
+        6,
+        Arc::new(DiscardReporter),
+    ))
+    .is_err());
 }

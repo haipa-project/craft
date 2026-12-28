@@ -79,6 +79,42 @@ fn tune_rejects_invalid_population_before_starting_engine() {
 }
 
 #[test]
+fn tune_rejects_invalid_adaptive_flags_before_starting_engine() {
+    let cases: Vec<(&[&str], &str)> = vec![
+        (
+            &["--adaptive", "--matches-per-anchor", "1"],
+            "adaptive re-evaluation requires matches-per-anchor at least 2",
+        ),
+        (
+            &["--max-matches-per-anchor", "4"],
+            "max-matches-per-anchor requires adaptive re-evaluation",
+        ),
+        (
+            &[
+                "--adaptive",
+                "--matches-per-anchor",
+                "4",
+                "--max-matches-per-anchor",
+                "2",
+            ],
+            "max-matches-per-anchor must be at least matches-per-anchor",
+        ),
+    ];
+    for (flags, want) in cases {
+        let mut args = vec!["tune"];
+        args.extend_from_slice(flags);
+        args.extend_from_slice(&["--engine", "/nonexistent/haipa_engine"]);
+        let output = Command::new(binary())
+            .args(&args)
+            .output()
+            .expect("run tune with invalid adaptive flags");
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(want), "unexpected stderr: {error}");
+    }
+}
+
+#[test]
 fn tune_rejects_invalid_anchor_count_before_starting_engine() {
     let output = Command::new(binary())
         .args([
