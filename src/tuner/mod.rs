@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-use crate::cmaes::{DefaultPopulationSize, Optimizer, Solution};
+use crate::cmaes::{DefaultPopulationSize, Optimizer, Solution, Variant};
 use crate::connect::{Server, ServerConfig, MAX_RESERVE};
 use crate::engine::probe_engine;
 use crate::game::runner::{default_threads, run_batch};
@@ -44,6 +44,7 @@ const BOARD_INTERVAL: Duration = Duration::from_millis(33);
 
 pub struct TunerConfig {
     pub platform: Platform,
+    pub variant: Variant,
     pub engine_binary: PathBuf,
     pub threads: usize,
     pub state_path: PathBuf,
@@ -202,6 +203,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         let state = read_state(&config.state_path)?;
         let expected = ExpectedState {
             platform: config.platform,
+            variant: config.variant,
             population,
             anchors: anchor_limit,
             matches_per_anchor,
@@ -237,7 +239,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         resumed = true;
     } else {
         let optimizer_seed = seed_bytes(training_rng.next_u64());
-        optimizer = Optimizer::new(dim, sigma0, population, optimizer_seed)?;
+        optimizer =
+            Optimizer::new_with_variant(dim, sigma0, population, optimizer_seed, config.variant)?;
     }
     let mut result_anchor = anchors[0].theta.clone();
     let generations_label = match generations {
@@ -245,9 +248,10 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         Some(limit) => limit.to_string(),
     };
     config.reporter.log(&format!(
-        "platform={} parameters={} method=cmaes population={} anchors={} threads={} generations={} matches_per_anchor={} state={}",
+        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} state={}",
         config.platform,
         dim,
+        config.variant,
         population,
         anchor_limit,
         thread_count,

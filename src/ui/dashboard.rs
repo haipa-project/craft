@@ -2074,6 +2074,7 @@ fn build_tuner_config(
     };
     Ok(TunerConfig {
         platform: shared.platform,
+        variant: crate::cmaes::Variant::Full,
         engine_binary: engine,
         threads: prefs.threads.unwrap_or(0),
         state_path: PathBuf::from(prefs.state.trim()),

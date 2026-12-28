@@ -53,6 +53,7 @@ pub(crate) struct Pending {
 
 pub(crate) struct ExpectedState<'a> {
     pub(crate) platform: Platform,
+    pub(crate) variant: cmaes::Variant,
     pub(crate) population: usize,
     pub(crate) anchors: usize,
     pub(crate) matches_per_anchor: usize,
@@ -172,6 +173,13 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
     }
     if state.method != METHOD_CMAES {
         bail!("state method {}, want {}", state.method, METHOD_CMAES);
+    }
+    if state.run.optimizer.variant != expected.variant {
+        bail!(
+            "state optimizer variant {}, want {}",
+            state.run.optimizer.variant,
+            expected.variant
+        );
     }
     if state.population != expected.population {
         bail!(

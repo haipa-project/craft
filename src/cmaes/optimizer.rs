@@ -1,3 +1,6 @@
+use std::fmt;
+use std::str::FromStr;
+
 use anyhow::{bail, Result};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -16,6 +19,44 @@ pub struct Solution {
     pub value: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variant {
+    #[default]
+    Full,
+    Sep,
+    Simple,
+}
+
+impl Variant {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Variant::Full => "full",
+            Variant::Sep => "sep",
+            Variant::Simple => "simple",
+        }
+    }
+}
+
+impl fmt::Display for Variant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Variant {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "full" => Ok(Variant::Full),
+            "sep" => Ok(Variant::Sep),
+            "simple" => Ok(Variant::Simple),
+            other => Err(format!("unknown optimizer variant: {other}")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub mean: Vec<f64>,
@@ -27,6 +68,8 @@ pub struct State {
     pub gen: i64,
     pub rng: ChaCha8Rng,
     pub population: usize,
+    #[serde(default)]
+    pub variant: Variant,
 }
 
 #[allow(non_snake_case)]
@@ -57,10 +100,21 @@ pub struct Optimizer {
     weights: Vec<f64>,
     rng: ChaCha8Rng,
     gen: i64,
+    variant: Variant,
 }
 
 impl Optimizer {
     pub fn new(dim: usize, sigma0: f64, popsize: usize, seed: [u8; 32]) -> Result<Self> {
+        Self::new_with_variant(dim, sigma0, popsize, seed, Variant::Full)
+    }
+
+    pub fn new_with_variant(
+        dim: usize,
+        sigma0: f64,
+        popsize: usize,
+        seed: [u8; 32],
+        variant: Variant,
+    ) -> Result<Self> {
         if dim == 0 {
             bail!("dimension must be at least 1");
         }
@@ -93,6 +147,7 @@ impl Optimizer {
             weights: vec![0.0; popsize],
             rng: ChaCha8Rng::from_seed(seed),
             gen: 0,
+            variant,
         };
         for i in 0..dim {
             optimizer.c[i * dim + i] = 1.0;
@@ -132,23 +187,45 @@ impl Optimizer {
         self.mu = mu;
         self.mu_eff = sum_before * sum_before / sum_before_sq;
         let mu_eff_minus = sum_after * sum_after / sum_after_sq;
-        let alpha_cov = 2.0;
-        self.c1 = alpha_cov / ((dim + 1.3).powi(2) + self.mu_eff);
-        self.cmu = (1.0 - self.c1).min(
-            alpha_cov * (self.mu_eff - 2.0 + 1.0 / self.mu_eff)
-                / ((dim + 2.0).powi(2) + alpha_cov * self.mu_eff / 2.0),
-        );
+        let (c1, cmu) = match self.variant {
+            Variant::Full => {
+                let alpha_cov = 2.0;
+                let c1 = alpha_cov / ((dim + 1.3).powi(2) + self.mu_eff);
+                let cmu = (1.0 - c1).min(
+                    alpha_cov * (self.mu_eff - 2.0 + 1.0 / self.mu_eff)
+                        / ((dim + 2.0).powi(2) + alpha_cov * self.mu_eff / 2.0),
+                );
+                (c1, cmu)
+            }
+            Variant::Sep => {
+                let c1 = 1.0 / (dim + 2.0 * dim.sqrt() + self.mu_eff / dim);
+                let cmu = (1.0 - c1).min(
+                    (0.25 + self.mu_eff + 1.0 / self.mu_eff - 2.0)
+                        / (dim + 4.0 * dim.sqrt() + self.mu_eff / 2.0),
+                );
+                (c1, cmu)
+            }
+            Variant::Simple => (0.0, 0.0),
+        };
+        self.c1 = c1;
+        self.cmu = cmu;
         if self.c1 + self.cmu > 1.0 {
             bail!("invalid learning rate for the rank-one and rank-mu update");
         }
-        let alpha_min = (1.0 + self.c1 / self.cmu)
-            .min(1.0 + (2.0 * mu_eff_minus) / (self.mu_eff + 2.0))
-            .min((1.0 - self.c1 - self.cmu) / (dim * self.cmu));
+        let alpha_min = if self.cmu > 0.0 {
+            (1.0 + self.c1 / self.cmu)
+                .min(1.0 + (2.0 * mu_eff_minus) / (self.mu_eff + 2.0))
+                .min((1.0 - self.c1 - self.cmu) / (dim * self.cmu))
+        } else {
+            0.0
+        };
         for (weight, &wp) in self.weights.iter_mut().zip(&weights_prime) {
             if wp > 0.0 {
                 *weight = wp / positive_sum;
-            } else {
+            } else if self.cmu > 0.0 {
                 *weight = alpha_min / negative_sum * wp;
+            } else {
+                *weight = 0.0;
             }
         }
         self.cm = 1.0;
@@ -160,7 +237,15 @@ impl Optimizer {
         if self.c_sigma >= 1.0 {
             bail!("invalid learning rate for cumulation for the step-size control");
         }
-        self.cc = (4.0 + self.mu_eff / dim) / (dim + 4.0 + 2.0 * self.mu_eff / dim);
+        self.cc = match self.variant {
+            Variant::Sep => {
+                (1.0 + 1.0 / dim + self.mu_eff / dim)
+                    / (dim.sqrt() + 1.0 / dim + 2.0 * self.mu_eff / dim)
+            }
+            Variant::Full | Variant::Simple => {
+                (4.0 + self.mu_eff / dim) / (dim + 4.0 + 2.0 * self.mu_eff / dim)
+            }
+        };
         if self.cc > 1.0 {
             bail!("invalid learning rate for cumulation for the rank-one update");
         }
@@ -257,14 +342,24 @@ impl Optimizer {
         for (mean, &yw_value) in self.mean.iter_mut().zip(&yw) {
             *mean += self.cm * self.sigma * yw_value + EPSILON;
         }
-        let c_inverse_half = mat_c_inverse_half(&self.b, &self.d, dim);
+        let inverse_half = match self.variant {
+            Variant::Full => Some(mat_c_inverse_half(&self.b, &self.d, dim)),
+            Variant::Sep | Variant::Simple => None,
+        };
+        let ps_scale = (self.c_sigma * (2.0 - self.c_sigma) * self.mu_eff).sqrt();
         let mut ps_update = vec![0.0; dim];
-        for j in 0..dim {
-            let mut value = 0.0;
-            for k in 0..dim {
-                value += c_inverse_half[j * dim + k] * yw[k];
-            }
-            ps_update[j] = (self.c_sigma * (2.0 - self.c_sigma) * self.mu_eff).sqrt() * value;
+        for (j, slot) in ps_update.iter_mut().enumerate() {
+            let value = match &inverse_half {
+                Some(matrix) => {
+                    let mut sum = 0.0;
+                    for k in 0..dim {
+                        sum += matrix[j * dim + k] * yw[k];
+                    }
+                    sum
+                }
+                None => yw[j] / self.d[j],
+            };
+            *slot = ps_scale * value;
         }
         for (sigma, update) in self.p_sigma.iter_mut().zip(&ps_update) {
             *sigma = (1.0 - self.c_sigma) * *sigma + *update;
@@ -283,13 +378,22 @@ impl Optimizer {
             *pc = (1.0 - self.cc) * *pc
                 + h_sigma * (self.cc * (2.0 - self.cc) * self.mu_eff).sqrt() * yw_value;
         }
+        if self.variant == Variant::Simple {
+            return Ok(());
+        }
         let mut c2yk = vec![0.0; popsize * dim];
         for i in 0..popsize {
             for j in 0..dim {
-                let mut value = 0.0;
-                for k in 0..dim {
-                    value += c_inverse_half[j * dim + k] * yk[i * dim + k];
-                }
+                let value = match &inverse_half {
+                    Some(matrix) => {
+                        let mut sum = 0.0;
+                        for k in 0..dim {
+                            sum += matrix[j * dim + k] * yk[i * dim + k];
+                        }
+                        sum
+                    }
+                    None => yk[i * dim + j] / self.d[j],
+                };
                 c2yk[i * dim + j] = value;
             }
         }
@@ -303,6 +407,29 @@ impl Optimizer {
             }
         }
         let delta_h_sigma = (1.0 - h_sigma) * self.cc * (2.0 - self.cc);
+        let mut weights_sum = 0.0;
+        for &value in &self.weights {
+            weights_sum += value;
+        }
+        let scale = 1.0 + self.c1 * delta_h_sigma - self.c1 - self.cmu * weights_sum;
+        if self.variant == Variant::Sep {
+            for p in 0..dim {
+                let mut rank_mu_pp = 0.0;
+                for i in 0..popsize {
+                    rank_mu_pp += wio[i] * yk[i * dim + p] * yk[i * dim + p];
+                }
+                self.c[p * dim + p] = scale * self.c[p * dim + p]
+                    + self.c1 * self.pc[p] * self.pc[p]
+                    + self.cmu * rank_mu_pp;
+            }
+            for i in 0..dim {
+                if self.c[i * dim + i] <= 0.0 {
+                    self.c[i * dim + i] += EPSILON;
+                }
+                self.d[i] = self.c[i * dim + i].sqrt();
+            }
+            return Ok(());
+        }
         let mut rank_one = vec![0.0; dim * dim];
         for i in 0..dim {
             for j in 0..dim {
@@ -317,11 +444,6 @@ impl Optimizer {
                 }
             }
         }
-        let mut weights_sum = 0.0;
-        for &value in &self.weights {
-            weights_sum += value;
-        }
-        let scale = 1.0 + self.c1 * delta_h_sigma - self.c1 - self.cmu * weights_sum;
         for index in 0..self.c.len() {
             self.c[index] =
                 scale * self.c[index] + self.c1 * rank_one[index] + self.cmu * rank_mu[index];
@@ -358,6 +480,7 @@ impl Optimizer {
             gen: self.gen,
             rng: self.rng.clone(),
             population: self.popsize,
+            variant: self.variant,
         }
     }
 
@@ -391,6 +514,12 @@ impl Optimizer {
         {
             bail!("state contains non-finite values");
         }
+        if state.variant == Variant::Sep && !is_diagonal(&state.c, dim) {
+            bail!("state covariance is not diagonal for the sep variant");
+        }
+        if state.variant == Variant::Simple && !is_identity(&state.c, dim) {
+            bail!("state covariance is not the identity for the simple variant");
+        }
         let State {
             mean,
             sigma,
@@ -401,8 +530,10 @@ impl Optimizer {
             gen,
             rng,
             population,
+            variant,
         } = state;
-        let mut optimizer = Self::new(dim, sigma0, population, rng.get_seed())?;
+        let mut optimizer =
+            Self::new_with_variant(dim, sigma0, population, rng.get_seed(), variant)?;
         optimizer.mean = mean;
         optimizer.sigma = sigma;
         optimizer.c = c;
@@ -448,6 +579,29 @@ fn norm_row(values: &[f64], row: usize, width: usize) -> f64 {
 
 fn all_finite(values: &[f64]) -> bool {
     values.iter().all(|value| value.is_finite())
+}
+
+fn is_diagonal(matrix: &[f64], dim: usize) -> bool {
+    for i in 0..dim {
+        for j in 0..dim {
+            if i != j && matrix[i * dim + j] != 0.0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn is_identity(matrix: &[f64], dim: usize) -> bool {
+    for i in 0..dim {
+        for j in 0..dim {
+            let expected = if i == j { 1.0 } else { 0.0 };
+            if matrix[i * dim + j] != expected {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn jacobi(m: &[f64], dim: usize) -> (Vec<f64>, Vec<f64>) {
@@ -605,7 +759,8 @@ mod tests {
                 "ps",
                 "rng",
                 "sigma",
-                "sigma0"
+                "sigma0",
+                "variant"
             ]
         );
     }
@@ -838,5 +993,103 @@ mod tests {
                 assert!(close(sum, expected, 1e-9), "identity {i},{j}: {sum}");
             }
         }
+    }
+
+    #[test]
+    fn sep_constants_match_reference() {
+        let optimizer = Optimizer::new_with_variant(10, 0.3, 8, seed(5), Variant::Sep).unwrap();
+        assert!(close(optimizer.c1, 0.06029699937181619, 1e-12));
+        assert!(close(optimizer.cmu, 0.05155778715826213, 1e-12));
+        assert!(close(optimizer.cc, 0.35957302572584116, 1e-12));
+        let large = Optimizer::new_with_variant(357, 0.3, 21, seed(5), Variant::Sep).unwrap();
+        assert!(close(large.c1, 0.002532888017771755, 1e-12));
+        assert!(close(large.cmu, 0.010574583706656815, 1e-12));
+        assert!(close(large.cc, 0.05388540225647556, 1e-12));
+        assert!(large.c1 > 100.0 * Optimizer::new(357, 0.3, 21, seed(5)).unwrap().c1);
+    }
+
+    #[test]
+    fn sep_covariance_stays_diagonal() {
+        let mut optimizer = Optimizer::new_with_variant(6, 0.3, 6, seed(6), Variant::Sep).unwrap();
+        for _ in 0..8 {
+            run_generation(&mut optimizer);
+            for i in 0..6 {
+                for j in 0..6 {
+                    if i != j {
+                        assert_eq!(optimizer.c[i * 6 + j], 0.0);
+                    }
+                }
+            }
+        }
+        for i in 0..6 {
+            assert!(optimizer.c[i * 6 + i] > 0.0);
+            assert!(close(optimizer.d[i], optimizer.c[i * 6 + i].sqrt(), 1e-12));
+        }
+        for i in 0..6 {
+            for j in 0..6 {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert_eq!(optimizer.b[i * 6 + j], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn simple_covariance_stays_identity() {
+        let mut optimizer =
+            Optimizer::new_with_variant(6, 0.3, 6, seed(7), Variant::Simple).unwrap();
+        let before = optimizer.sigma();
+        for _ in 0..8 {
+            run_generation(&mut optimizer);
+        }
+        for i in 0..6 {
+            for j in 0..6 {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert_eq!(optimizer.c[i * 6 + j], expected);
+                assert_eq!(optimizer.d[i], 1.0);
+                assert_eq!(optimizer.b[i * 6 + j], expected);
+            }
+        }
+        assert!(close(optimizer.axis_ratio(), 1.0, 1e-12));
+        assert!(optimizer.sigma() != before);
+    }
+
+    #[test]
+    fn variants_roundtrip_and_default_to_full() {
+        for variant in [Variant::Full, Variant::Sep, Variant::Simple] {
+            let mut optimizer = Optimizer::new_with_variant(5, 0.3, 6, seed(8), variant).unwrap();
+            run_generation(&mut optimizer);
+            let state = optimizer.save_state();
+            let mut restored = Optimizer::restore_state(state.clone()).unwrap();
+            assert_eq!(restored.variant, variant);
+            run_generation(&mut restored);
+            let mut expected = state.clone();
+            expected.variant = variant;
+            let mut raw = serde_json::to_value(&expected).unwrap();
+            raw.as_object_mut().unwrap().remove("variant");
+            let decoded: State = serde_json::from_value(raw).unwrap();
+            assert_eq!(decoded.variant, Variant::Full);
+        }
+    }
+
+    #[test]
+    fn restore_rejects_variant_covariance_mismatch() {
+        let mut sep = Optimizer::new_with_variant(4, 0.3, 4, seed(9), Variant::Sep).unwrap();
+        run_generation(&mut sep);
+        let mut sep_state = sep.save_state();
+        sep_state.c[1] = 0.1;
+        assert!(Optimizer::restore_state(sep_state).is_err());
+        let mut simple = Optimizer::new_with_variant(4, 0.3, 4, seed(9), Variant::Simple).unwrap();
+        run_generation(&mut simple);
+        let mut simple_state = simple.save_state();
+        simple_state.c[0] = 2.0;
+        assert!(Optimizer::restore_state(simple_state).is_err());
+    }
+
+    #[test]
+    fn variant_text_roundtrip() {
+        for variant in [Variant::Full, Variant::Sep, Variant::Simple] {
+            assert_eq!(variant.as_str().parse::<Variant>().unwrap(), variant);
+        }
+        assert!("bogus".parse::<Variant>().is_err());
     }
 }

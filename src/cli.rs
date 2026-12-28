@@ -6,6 +6,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 
+use crate::cmaes::Variant;
 use crate::compare::CompareConfig;
 use crate::connect::{self, ClientConfig};
 use crate::engine::{engine_binary, probe_engine};
@@ -56,6 +57,14 @@ struct SearchFlags {
 struct TuneArgs {
     #[arg(long, default_value = "toj")]
     platform: Platform,
+    #[arg(
+        long,
+        default_value = "full",
+        help = "CMA-ES covariance variant: full, sep, or simple"
+    )]
+    variant: Variant,
+    #[arg(long, help = "Stop after this many generations")]
+    generations: Option<usize>,
     #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
     threads: Option<usize>,
     #[arg(long, default_value_t = 8)]
@@ -271,6 +280,9 @@ fn run_tune(
     if args.matches_per_anchor == 0 {
         bail!("matches-per-anchor must be at least 1");
     }
+    if args.generations == Some(0) {
+        bail!("generations must be at least 1");
+    }
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
         bail!("position-start must be a finite number greater than 0");
     }
@@ -285,6 +297,7 @@ fn run_tune(
     let threads = args.threads.unwrap_or(0);
     let config = TunerConfig {
         platform: args.platform,
+        variant: args.variant,
         engine_binary: engine,
         threads,
         state_path: args.state,
@@ -297,7 +310,7 @@ fn run_tune(
         seed: 1,
         center,
         anchor,
-        generations: None,
+        generations: args.generations,
         listen: args.listen,
         reserve: args.reserve,
         reporter: Arc::new(PlainReporter),

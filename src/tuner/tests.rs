@@ -98,6 +98,7 @@ fn sample_state() -> TunerState {
 fn sample_expected<'a>(center: &'a [f64], options: &'a MatchOptions) -> ExpectedState<'a> {
     ExpectedState {
         platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
         population: POP,
         anchors: LIMIT,
         matches_per_anchor: MPA,
@@ -919,6 +920,12 @@ fn state_validation_rejects_mismatched_config_and_corruption() {
             Box::new(|state| state.run.optimizer.gen += 1),
         ),
         (
+            "optimizer variant",
+            Box::new(|state| {
+                state.run.optimizer.variant = crate::cmaes::Variant::Sep;
+            }),
+        ),
+        (
             "anchor pool length",
             Box::new(|state| {
                 state.run.anchors.pop();
@@ -1177,6 +1184,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
     let options = MatchOptions::default();
     let expected = ExpectedState {
         platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
         population: POP,
         anchors: 8,
         matches_per_anchor: MPA,
@@ -1199,6 +1207,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
 fn run_rejects_invalid_reserve_before_spawning_engine() {
     let config = TunerConfig {
         platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1225,6 +1234,7 @@ fn run_rejects_invalid_reserve_before_spawning_engine() {
 fn run_rejects_invalid_position_start_before_spawning_engine() {
     let config = TunerConfig {
         platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
@@ -1335,6 +1345,7 @@ fn engine_expected<'a>(
 ) -> ExpectedState<'a> {
     ExpectedState {
         platform: Platform::Botris,
+        variant: crate::cmaes::Variant::Full,
         population,
         anchors: 3,
         matches_per_anchor: 1,
@@ -1363,6 +1374,7 @@ fn engine_tuner_listen_matches_local() {
         |state_path: PathBuf, reporter: Arc<dyn Reporter>, listen: Option<String>| -> TunerConfig {
             TunerConfig {
                 platform: Platform::Botris,
+                variant: crate::cmaes::Variant::Full,
                 engine_binary: engine.clone(),
                 threads: 1,
                 state_path,
@@ -1443,6 +1455,7 @@ fn engine_tuner_resume_cancel_and_validation() {
      -> TunerConfig {
         TunerConfig {
             platform: Platform::Botris,
+            variant: crate::cmaes::Variant::Full,
             engine_binary: engine.clone(),
             threads: 1,
             state_path,
