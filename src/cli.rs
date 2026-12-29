@@ -109,6 +109,13 @@ struct TuneArgs {
     anchor_output: Option<PathBuf>,
     #[arg(
         long,
+        value_name = "FORMULA",
+        default_value_t = tuner::DEFAULT_SCORE_FORMULA.to_string(),
+        help = "Score formula over winrate, app, apl, bpp, b2b_break with + - * / and parentheses"
+    )]
+    score_formula: String,
+    #[arg(
+        long,
         value_name = "ADDR",
         help = "Listen for connect helpers on this address"
     )]
@@ -329,6 +336,7 @@ fn run_tune(
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
         bail!("position-start must be a finite number greater than 0");
     }
+    tuner::validate_score_formula(&args.score_formula).map_err(anyhow::Error::msg)?;
     let handshake = probe_engine(&engine)?;
     let info = handshake
         .platform(args.platform)
@@ -356,6 +364,7 @@ fn run_tune(
         seed: 1,
         center,
         anchor,
+        score_formula: args.score_formula,
         generations: args.generations,
         listen: args.listen,
         reserve: args.reserve,

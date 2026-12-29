@@ -225,10 +225,16 @@ pub fn resolve_turn(
     garbage_rng: &mut Mt19937_64,
 ) -> TurnOutcome {
     let allspin = spin != Spin::None;
+    let was_b2b = battle.b2b;
     let result = attack(battle, clear, allspin, perfect_clear);
+    let b2b_clear = clear > 0 && (allspin || clear == 4);
     let outgoing = cancel(battle, result.value);
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
-    TurnOutcome::single(result.value, result.raw, outgoing, dead)
+    TurnOutcome {
+        b2b_clear,
+        b2b_break: was_b2b && clear > 0 && !b2b_clear,
+        ..TurnOutcome::single(result.value, result.raw, outgoing, dead)
+    }
 }
 
 pub fn engine_state(battle: &BotrisBattle) -> Value {
@@ -617,7 +623,8 @@ mod tests {
                 outgoing: 0,
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
-                dead: false
+                dead: false,
+                ..TurnOutcome::default()
             }
         );
         assert_eq!(battle.under_attack.lines, [2, 0]);
@@ -631,7 +638,8 @@ mod tests {
                 outgoing: 0,
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
-                dead: false
+                dead: false,
+                ..TurnOutcome::default()
             }
         );
         assert_eq!(board.rows()[0], rows_with_hole(8));
@@ -695,5 +703,30 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(BotrisRules::make_bag(&mut a), rng::make_bag(&mut b));
         }
+    }
+
+    #[test]
+    fn resolve_turn_tracks_b2b_clears_and_breaks() {
+        let mut battle = BotrisBattle::default();
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        let quad = resolve_turn(&mut battle, &mut board, 4, Spin::None, false, &mut rng);
+        assert!(quad.b2b_clear);
+        assert!(!quad.b2b_break);
+        assert!(battle.b2b);
+        let quiet = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);
+        assert!(!quiet.b2b_clear);
+        assert!(!quiet.b2b_break);
+        assert!(battle.b2b);
+        let single = resolve_turn(&mut battle, &mut board, 1, Spin::None, false, &mut rng);
+        assert!(!single.b2b_clear);
+        assert!(single.b2b_break);
+        assert!(!battle.b2b);
+        let plain = resolve_turn(&mut battle, &mut board, 2, Spin::None, false, &mut rng);
+        assert!(!plain.b2b_clear);
+        assert!(!plain.b2b_break);
+        let spin = resolve_turn(&mut battle, &mut board, 1, Spin::Full, false, &mut rng);
+        assert!(spin.b2b_clear);
+        assert!(!spin.b2b_break);
     }
 }

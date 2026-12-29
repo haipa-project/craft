@@ -330,6 +330,8 @@ mod tests {
                 clear: 2,
                 moves: 5,
                 dead: false,
+                b2b: 3,
+                b2b_break: 1,
             },
             second: PlayerResult {
                 attack: 0,
@@ -337,6 +339,8 @@ mod tests {
                 clear: 0,
                 moves: 3,
                 dead: true,
+                b2b: 0,
+                b2b_break: 0,
             },
         }
     }
@@ -451,6 +455,8 @@ mod tests {
         assert_eq!(value["result"]["first"]["clear"], 2);
         assert_eq!(value["result"]["first"]["moves"], 5);
         assert_eq!(value["result"]["first"]["dead"], false);
+        assert_eq!(value["result"]["first"]["b2b"], 3);
+        assert_eq!(value["result"]["first"]["b2b_break"], 1);
         assert!(value["error"].is_null());
         let parsed = Outcome::from_wire(serde_json::from_value(value).unwrap()).unwrap();
         assert!(!parsed.local);

@@ -27,6 +27,8 @@ pub struct TurnOutcome {
     pub outgoing_packets: [u64; 4],
     pub outgoing_count: usize,
     pub dead: bool,
+    pub b2b_clear: bool,
+    pub b2b_break: bool,
 }
 
 impl TurnOutcome {
@@ -43,6 +45,8 @@ impl TurnOutcome {
             outgoing_packets,
             outgoing_count,
             dead,
+            b2b_clear: false,
+            b2b_break: false,
         }
     }
 

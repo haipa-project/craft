@@ -9,6 +9,8 @@ use crate::game::{score_result, MatchJob, MatchOptions, MatchResult};
 use crate::platform::Platform;
 use crate::progress::Table;
 
+use super::formula::{ScoreFormula, ScoreMetrics};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Outcome {
     pub(crate) done: bool,
@@ -17,6 +19,22 @@ pub(crate) struct Outcome {
     pub(crate) first_moves: u64,
     pub(crate) second_attack: u64,
     pub(crate) second_moves: u64,
+    #[serde(default)]
+    pub(crate) first_clear: u64,
+    #[serde(default)]
+    pub(crate) second_clear: u64,
+    #[serde(default)]
+    pub(crate) first_attack_value: u64,
+    #[serde(default)]
+    pub(crate) second_attack_value: u64,
+    #[serde(default)]
+    pub(crate) first_b2b: u64,
+    #[serde(default)]
+    pub(crate) second_b2b: u64,
+    #[serde(default)]
+    pub(crate) first_b2b_break: u64,
+    #[serde(default)]
+    pub(crate) second_b2b_break: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,22 +45,81 @@ pub(crate) struct Anchor {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SideStats {
+    pub(crate) raw_attack: u64,
+    pub(crate) attack: u64,
+    pub(crate) moves: u64,
+    pub(crate) clear: u64,
+    pub(crate) b2b: u64,
+    pub(crate) b2b_break: u64,
+}
+
+fn ratio(numerator: u64, denominator: u64) -> f64 {
+    if denominator == 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
+}
+
+pub(crate) fn streak_metrics(matches: usize, wins: f64, stats: SideStats) -> ScoreMetrics {
+    ScoreMetrics {
+        winrate: if matches == 0 {
+            0.0
+        } else {
+            wins / matches as f64
+        },
+        app: ratio(stats.raw_attack, stats.moves),
+        apl: ratio(stats.attack, stats.clear),
+        bpp: ratio(stats.b2b, stats.moves),
+        b2b_break: ratio(stats.b2b_break, stats.moves),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Half {
     pub(crate) matches: usize,
     pub(crate) wins: f64,
     pub(crate) raw_attack: u64,
+    pub(crate) attack: u64,
     pub(crate) pieces: u64,
+    pub(crate) clear: u64,
+    pub(crate) b2b: u64,
+    pub(crate) b2b_break: u64,
 }
 
 impl Half {
-    pub(crate) fn score(&self) -> f64 {
-        if self.matches == 0 || self.pieces == 0 {
-            return 0.0;
+    fn record(&mut self, score: f64, stats: SideStats) {
+        self.matches += 1;
+        self.wins += score;
+        self.raw_attack += stats.raw_attack;
+        self.attack += stats.attack;
+        self.pieces += stats.moves;
+        self.clear += stats.clear;
+        self.b2b += stats.b2b;
+        self.b2b_break += stats.b2b_break;
+    }
+
+    fn totals(&self) -> SideStats {
+        SideStats {
+            raw_attack: self.raw_attack,
+            attack: self.attack,
+            moves: self.pieces,
+            clear: self.clear,
+            b2b: self.b2b,
+            b2b_break: self.b2b_break,
         }
-        score_value(
-            self.wins / self.matches as f64,
-            self.raw_attack as f64 / self.pieces as f64,
-        )
+    }
+
+    pub(crate) fn metrics(&self) -> ScoreMetrics {
+        streak_metrics(self.matches, self.wins, self.totals())
+    }
+
+    pub(crate) fn score(&self, formula: &ScoreFormula) -> Result<f64> {
+        if self.matches == 0 {
+            return Ok(0.0);
+        }
+        formula.evaluate(&self.metrics())
     }
 }
 
@@ -51,23 +128,51 @@ pub(crate) struct Row {
     pub(crate) matches: usize,
     pub(crate) wins: f64,
     pub(crate) raw_attack: u64,
+    pub(crate) attack: u64,
     pub(crate) pieces: u64,
+    pub(crate) clear: u64,
+    pub(crate) b2b: u64,
+    pub(crate) b2b_break: u64,
     pub(crate) halves: [Half; 2],
 }
 
 impl Row {
-    pub(crate) fn app(&self) -> f64 {
-        if self.pieces == 0 {
-            return 0.0;
-        }
-        self.raw_attack as f64 / self.pieces as f64
+    fn record(&mut self, score: f64, stats: SideStats, half: usize) {
+        self.matches += 1;
+        self.wins += score;
+        self.raw_attack += stats.raw_attack;
+        self.attack += stats.attack;
+        self.pieces += stats.moves;
+        self.clear += stats.clear;
+        self.b2b += stats.b2b;
+        self.b2b_break += stats.b2b_break;
+        self.halves[half].record(score, stats);
     }
 
-    pub(crate) fn score(&self) -> f64 {
-        if self.matches == 0 || self.pieces == 0 {
-            return 0.0;
+    pub(crate) fn app(&self) -> f64 {
+        ratio(self.raw_attack, self.pieces)
+    }
+
+    fn totals(&self) -> SideStats {
+        SideStats {
+            raw_attack: self.raw_attack,
+            attack: self.attack,
+            moves: self.pieces,
+            clear: self.clear,
+            b2b: self.b2b,
+            b2b_break: self.b2b_break,
         }
-        score_value(self.wins / self.matches as f64, self.app())
+    }
+
+    pub(crate) fn metrics(&self) -> ScoreMetrics {
+        streak_metrics(self.matches, self.wins, self.totals())
+    }
+
+    pub(crate) fn score(&self, formula: &ScoreFormula) -> Result<f64> {
+        if self.matches == 0 {
+            return Ok(0.0);
+        }
+        formula.evaluate(&self.metrics())
     }
 }
 
@@ -77,10 +182,6 @@ pub(crate) struct JobTarget {
     pub(crate) flip: bool,
     pub(crate) mirror_row: usize,
     pub(crate) half: usize,
-}
-
-fn score_value(win_rate: f64, app: f64) -> f64 {
-    win_rate + app
 }
 
 pub(crate) fn default_scales(center: &[f64], reference: &[f64]) -> Vec<f64> {
@@ -256,6 +357,30 @@ pub(crate) fn build_jobs(
     (jobs, targets)
 }
 
+impl Outcome {
+    fn first_side(&self) -> SideStats {
+        SideStats {
+            raw_attack: self.first_attack,
+            attack: self.first_attack_value,
+            moves: self.first_moves,
+            clear: self.first_clear,
+            b2b: self.first_b2b,
+            b2b_break: self.first_b2b_break,
+        }
+    }
+
+    fn second_side(&self) -> SideStats {
+        SideStats {
+            raw_attack: self.second_attack,
+            attack: self.second_attack_value,
+            moves: self.second_moves,
+            clear: self.second_clear,
+            b2b: self.second_b2b,
+            b2b_break: self.second_b2b_break,
+        }
+    }
+}
+
 pub(crate) fn outcome_of(result: &MatchResult) -> Outcome {
     Outcome {
         done: true,
@@ -264,47 +389,35 @@ pub(crate) fn outcome_of(result: &MatchResult) -> Outcome {
         first_moves: result.first.moves,
         second_attack: result.second.raw_attack,
         second_moves: result.second.moves,
+        first_clear: result.first.clear,
+        second_clear: result.second.clear,
+        first_attack_value: result.first.attack,
+        second_attack_value: result.second.attack,
+        first_b2b: result.first.b2b,
+        second_b2b: result.second.b2b,
+        first_b2b_break: result.first.b2b_break,
+        second_b2b_break: result.second.b2b_break,
     }
 }
 
 pub(crate) fn record_outcome(rows: &mut [Row], target: JobTarget, outcome: Outcome) {
-    let (score, attack, moves, mirror_score, mirror_attack, mirror_moves) = if target.flip {
+    let (score, stats, mirror_score, mirror_stats) = if target.flip {
         (
             1.0 - outcome.score,
-            outcome.second_attack,
-            outcome.second_moves,
+            outcome.second_side(),
             outcome.score,
-            outcome.first_attack,
-            outcome.first_moves,
+            outcome.first_side(),
         )
     } else {
         (
             outcome.score,
-            outcome.first_attack,
-            outcome.first_moves,
+            outcome.first_side(),
             1.0 - outcome.score,
-            outcome.second_attack,
-            outcome.second_moves,
+            outcome.second_side(),
         )
     };
-    let row = &mut rows[target.row];
-    row.matches += 1;
-    row.wins += score;
-    row.raw_attack += attack;
-    row.pieces += moves;
-    row.halves[target.half].matches += 1;
-    row.halves[target.half].wins += score;
-    row.halves[target.half].raw_attack += attack;
-    row.halves[target.half].pieces += moves;
-    let mirror = &mut rows[target.mirror_row];
-    mirror.matches += 1;
-    mirror.wins += mirror_score;
-    mirror.raw_attack += mirror_attack;
-    mirror.pieces += mirror_moves;
-    mirror.halves[target.half].matches += 1;
-    mirror.halves[target.half].wins += mirror_score;
-    mirror.halves[target.half].raw_attack += mirror_attack;
-    mirror.halves[target.half].pieces += mirror_moves;
+    rows[target.row].record(score, stats, target.half);
+    rows[target.mirror_row].record(mirror_score, mirror_stats, target.half);
 }
 
 fn log_gamma(value: f64) -> f64 {
@@ -421,33 +534,33 @@ pub(crate) fn spearman(left: &[f64], right: &[f64]) -> (f64, bool) {
     (covariance / (left_spread * right_spread).sqrt(), true)
 }
 
-pub(crate) fn split_half(rows: &[Row]) -> (f64, f64, bool) {
+pub(crate) fn split_half(rows: &[Row], formula: &ScoreFormula) -> Result<(f64, f64, bool)> {
     let mut left = Vec::with_capacity(rows.len());
     let mut right = Vec::with_capacity(rows.len());
     for row in rows {
         if row.halves[0].matches == 0 || row.halves[1].matches == 0 {
             continue;
         }
-        left.push(row.halves[0].score());
-        right.push(row.halves[1].score());
+        left.push(row.halves[0].score(formula)?);
+        right.push(row.halves[1].score(formula)?);
     }
     let (rho, ok) = spearman(&left, &right);
     if !ok {
-        return (0.0, 0.0, false);
+        return Ok((0.0, 0.0, false));
     }
     if rho <= -1.0 {
-        return (rho, 0.0, true);
+        return Ok((rho, 0.0, true));
     }
-    (rho, 2.0 * rho / (1.0 + rho), true)
+    Ok((rho, 2.0 * rho / (1.0 + rho), true))
 }
 
-pub(crate) fn reliability(rows: &[Row]) -> String {
-    let (_, corrected, ok) = split_half(rows);
-    if ok {
+pub(crate) fn reliability(rows: &[Row], formula: &ScoreFormula) -> Result<String> {
+    let (_, corrected, ok) = split_half(rows, formula)?;
+    Ok(if ok {
         format!("{corrected:.3}")
     } else {
         "na".to_string()
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -516,26 +629,39 @@ pub(crate) fn promote_anchors(
     kept
 }
 
-pub(crate) fn table(rows: &[Row], prefix: &str, expected: usize) -> Table {
+pub(crate) fn table(
+    rows: &[Row],
+    prefix: &str,
+    expected: usize,
+    formula: &ScoreFormula,
+) -> Result<Table> {
+    let mut scores: Vec<Option<f64>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.matches > 0 {
+            scores.push(Some(row.score(formula)?));
+        } else {
+            scores.push(None);
+        }
+    }
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by(|&left_index, &right_index| {
         let left = &rows[left_index];
         let right = &rows[right_index];
-        let left_done = left.matches > 0;
-        let right_done = right.matches > 0;
-        if left_done != right_done {
-            return if left_done {
+        let left_score = scores[left_index];
+        let right_score = scores[right_index];
+        if left_score.is_some() != right_score.is_some() {
+            return if left_score.is_some() {
                 Ordering::Less
             } else {
                 Ordering::Greater
             };
         }
-        if !left_done {
+        let (Some(left_score), Some(right_score)) = (left_score, right_score) else {
             return Ordering::Equal;
-        }
-        if left.score() > right.score() {
+        };
+        if left_score > right_score {
             Ordering::Less
-        } else if left.score() < right.score() {
+        } else if left_score < right_score {
             Ordering::Greater
         } else if left.app() > right.app() {
             Ordering::Less
@@ -548,39 +674,45 @@ pub(crate) fn table(rows: &[Row], prefix: &str, expected: usize) -> Table {
     let mut out_rows = Vec::with_capacity(rows.len());
     for index in order {
         let row = &rows[index];
+        let metrics = row.metrics();
+        let metric = |value: Option<f64>, precision: usize| match value {
+            Some(value) if value.is_finite() => format!("{value:.precision$}"),
+            _ => "-".to_string(),
+        };
         let win_rate = if row.matches > 0 {
-            format!("{:.4}", row.wins / row.matches as f64)
+            format!("{:.4}", metrics.winrate)
         } else {
             "-".to_string()
         };
-        let app = if row.pieces > 0 {
-            format!("{:.4}", row.app())
-        } else {
-            "-".to_string()
-        };
-        let score = if row.matches > 0 {
-            format!("{:.6}", row.score())
-        } else {
-            "-".to_string()
-        };
+        let app = metric((row.pieces > 0).then_some(metrics.app), 4);
+        let apl = metric((row.clear > 0).then_some(metrics.apl), 4);
+        let bpp = metric((row.pieces > 0).then_some(metrics.bpp), 4);
+        let b2b_break = metric((row.pieces > 0).then_some(metrics.b2b_break), 4);
+        let score = metric(scores[index], 6);
         out_rows.push(vec![
             format!("{prefix}{index:02}"),
             format!("{}/{}", row.matches, expected),
             win_rate,
             app,
+            apl,
+            bpp,
+            b2b_break,
             score,
         ]);
     }
-    Table {
+    Ok(Table {
         columns: vec![
             "candidate".to_string(),
             "matches".to_string(),
             "win rate".to_string(),
             "app".to_string(),
+            "apl".to_string(),
+            "bpp".to_string(),
+            "b2b break".to_string(),
             "score".to_string(),
         ],
         rows: out_rows,
-    }
+    })
 }
 
 fn trim_fraction(value: &str) -> String {

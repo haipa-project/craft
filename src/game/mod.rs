@@ -166,6 +166,10 @@ pub struct PlayerResult {
     pub clear: u64,
     pub moves: u64,
     pub dead: bool,
+    #[serde(default)]
+    pub b2b: u64,
+    #[serde(default)]
+    pub b2b_break: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +243,7 @@ mod tests {
             clear,
             moves,
             dead,
+            ..PlayerResult::default()
         }
     }
 

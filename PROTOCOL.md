@@ -220,7 +220,7 @@ Connect has no transport security: it is plain unencrypted, unauthenticated TCP 
 
 `MatchOptions` is the JSON form of the Rust match options: `moves` (JSON integer 1..=10000, default 3600) and `budget` (JSON integer 1..=100000, default 100), with optional per-seat overrides `budget_first`, `budget_second` (each JSON integer 1..=100000); absent or null optional values mean the base option.
 
-`MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool}`. `attack` is the attack total used for scoring, `raw_attack` is the raw attack total used for attack-per-piece reporting, `clear` is lines cleared, `moves` is pieces placed, and `dead` indicates top-out.
+`MatchResult` is `{"first": PlayerResult, "second": PlayerResult}` with each result `{"attack": u64, "raw_attack": u64, "clear": u64, "moves": u64, "dead": bool, "b2b": u64, "b2b_break": u64}`. `attack` is the attack total used for scoring, `raw_attack` is the raw attack total used for attack-per-piece reporting, `clear` is lines cleared, `moves` is pieces placed, `dead` indicates top-out, `b2b` is the number of difficult clears that extended or started a b2b chain, and `b2b_break` is the number of clears that ended an active b2b chain and reset the chain to zero. Older peers that omit `b2b` and `b2b_break` deserialize both as zero.
 
 Commands:
 
@@ -244,7 +244,7 @@ v = (v ^ (v >> 27)) * 0x94D049BB133111EB
 mixed_seed = v ^ (v >> 31)
 ```
 
-After each match, in seat order first then second: add that player's `moves` to `pieces`, add 1 to `dead` if `dead` is true, and mix the four `u64` values `attack`, `clear`, `moves`, and `u64::from(dead)` in that order via the mixing operation (`raw_attack` is excluded). The loop condition is `while pieces + dead < 100`; because both players are mixed per match, `pieces + dead` can overshoot to at most 104 (at most 4 above the threshold). The digest is formatted as 16 lowercase hex digits zero-padded on the left.
+After each match, in seat order first then second: add that player's `moves` to `pieces`, add 1 to `dead` if `dead` is true, and mix the six `u64` values `attack`, `clear`, `moves`, `u64::from(dead)`, `b2b`, and `b2b_break` in that order via the mixing operation (`raw_attack` is excluded). The loop condition is `while pieces + dead < 100`; because both players are mixed per match, `pieces + dead` can overshoot to at most 104 (at most 4 above the threshold). The digest is formatted as 16 lowercase hex digits zero-padded on the left.
 
 When a host or helper is configured with two distinct engine binaries (the runner treats identical paths as a single binary), compute each single-engine digest in order, parse each 16-hex digest back to a `u64`, start a fresh hasher at `FNV_OFFSET`, mix the first digest and then the second digest with the same mixing operation, and format the result as 16 lowercase hex digits; with one engine binary the single-engine digest is used unchanged. Since matches run in `haipa-craft` against the stdio engine service, the fingerprint covers both the Rust rules/match simulation and the engine build.
 

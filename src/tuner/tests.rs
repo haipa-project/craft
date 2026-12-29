@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rand::RngCore;
 
+use super::formula::ScoreFormula;
 use super::logic::{
     build_jobs, decode, default_scales, evaluations, format_g, generation_anchors,
     history_match_total, make_seed_pairs, next_matches_per_anchor, null_ceiling, outcome_of,
@@ -40,7 +41,12 @@ fn player(attack: u64, raw_attack: u64, clear: u64, moves: u64, dead: bool) -> P
         clear,
         moves,
         dead,
+        ..PlayerResult::default()
     }
+}
+
+fn default_formula() -> ScoreFormula {
+    ScoreFormula::parse(DEFAULT_SCORE_FORMULA).unwrap()
 }
 
 fn match_result(first: PlayerResult, second: PlayerResult) -> MatchResult {
@@ -77,6 +83,7 @@ fn sample_state() -> TunerState {
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         center: center.clone(),
         anchor: center.clone(),
         scales: default_scales(&center, &center),
@@ -114,6 +121,7 @@ fn sample_expected<'a>(center: &'a [f64], options: &'a MatchOptions) -> Expected
         position_start: SIGMA,
         center,
         match_options: options,
+        score_formula: DEFAULT_SCORE_FORMULA,
         dim: DIM,
         generations: Some(2),
     }
@@ -128,12 +136,14 @@ fn half_row(attack_first: u64, attack_second: u64) -> Row {
                 wins: 1.0,
                 raw_attack: attack_first,
                 pieces: 1,
+                ..Half::default()
             },
             Half {
                 matches: 1,
                 wins: 1.0,
                 raw_attack: attack_second,
                 pieces: 1,
+                ..Half::default()
             },
         ],
         ..Row::default()
@@ -339,7 +349,7 @@ fn split_half_matches_reference() {
         half_row(2, 2),
         half_row(3, 3),
     ];
-    let (rho, corrected, ok) = split_half(&agreeing);
+    let (rho, corrected, ok) = split_half(&agreeing, &default_formula()).unwrap();
     assert!(ok && (rho - 1.0).abs() <= 1e-9 && (corrected - 1.0).abs() <= 1e-9);
     let reversed = vec![
         half_row(0, 3),
@@ -347,7 +357,7 @@ fn split_half_matches_reference() {
         half_row(2, 1),
         half_row(3, 0),
     ];
-    let (rho, corrected, ok) = split_half(&reversed);
+    let (rho, corrected, ok) = split_half(&reversed, &default_formula()).unwrap();
     assert!(ok && (rho + 1.0).abs() <= 1e-9 && corrected == 0.0);
     let partial = vec![
         half_row(0, 0),
@@ -355,7 +365,7 @@ fn split_half_matches_reference() {
         half_row(2, 3),
         half_row(3, 1),
     ];
-    let (rho, corrected, ok) = split_half(&partial);
+    let (rho, corrected, ok) = split_half(&partial, &default_formula()).unwrap();
     assert!(ok && (rho - 0.4).abs() <= 1e-9 && (corrected - 2.0 * 0.4 / 1.4).abs() <= 1e-9);
     let missing = vec![
         half_row(0, 0),
@@ -365,12 +375,16 @@ fn split_half_matches_reference() {
             ..Row::default()
         },
     ];
-    assert!(!split_half(&missing).2);
-    assert!(!split_half(&[half_row(0, 0), half_row(1, 1)]).2);
-    assert_eq!(reliability(&agreeing), "1.000");
-    assert_eq!(reliability(&partial), "0.571");
-    assert_eq!(reliability(&missing), "na");
-    assert_eq!(reliability(&reversed), "0.000");
+    assert!(!split_half(&missing, &default_formula()).unwrap().2);
+    assert!(
+        !split_half(&[half_row(0, 0), half_row(1, 1)], &default_formula())
+            .unwrap()
+            .2
+    );
+    assert_eq!(reliability(&agreeing, &default_formula()).unwrap(), "1.000");
+    assert_eq!(reliability(&partial, &default_formula()).unwrap(), "0.571");
+    assert_eq!(reliability(&missing, &default_formula()).unwrap(), "na");
+    assert_eq!(reliability(&reversed, &default_formula()).unwrap(), "0.000");
 }
 
 #[test]
@@ -389,6 +403,7 @@ fn record_outcome_updates_row_and_mirror_halves() {
         first_moves: 4,
         second_attack: 2,
         second_moves: 4,
+        ..Outcome::default()
     };
     record_outcome(&mut rows, target, outcome);
     assert_eq!(
@@ -465,9 +480,11 @@ fn outcome_mirror_and_app_table() {
     record_outcome(&mut rows, target, short);
     record_outcome(&mut rows, target, long);
     assert_eq!((rows[0].raw_attack, rows[0].pieces), (302, 460));
-    let app_table = table(&rows, "c", 2);
-    assert_eq!(app_table.rows[0][3], "0.6565");
-    assert_eq!(app_table.rows[0][4], "1.156522");
+    let app_table = table(&rows, "c", 2, &default_formula()).unwrap();
+    assert_eq!(
+        app_table.rows[0],
+        vec!["c00", "2/2", "0.5000", "0.6565", "-", "0.0000", "0.0000", "1.156522"]
+    );
     let result = match_result(player(20, 10, 4, 5, false), player(8, 4, 1, 2, true));
     let outcome = outcome_of(&result);
     assert!(outcome.done);
@@ -506,10 +523,10 @@ fn outcome_mirror_and_app_table() {
         ),
         (2, 1.0, 7, 14)
     );
-    let seat_table = table(&rows, "c", 2);
+    let seat_table = table(&rows, "c", 2, &default_formula()).unwrap();
     assert_eq!(
         seat_table.rows[0],
-        vec!["c00", "2/2", "0.5000", "2.0000", "2.500000"]
+        vec!["c00", "2/2", "0.5000", "2.0000", "5.6000", "0.0000", "0.0000", "2.500000"]
     );
 }
 
@@ -523,6 +540,7 @@ fn record_anchor_mirror_outcome() {
         first_moves: 5,
         second_attack: 4,
         second_moves: 2,
+        ..Outcome::default()
     };
     let target = JobTarget {
         row: 0,
@@ -563,17 +581,29 @@ fn table_formats_rows_and_sorts_by_score_and_app() {
             ..Row::default()
         },
     ];
-    let first_table = table(&rows, "c", 2);
+    let first_table = table(&rows, "c", 2, &default_formula()).unwrap();
     assert_eq!(
         first_table.columns,
-        vec!["candidate", "matches", "win rate", "app", "score"]
+        vec![
+            "candidate",
+            "matches",
+            "win rate",
+            "app",
+            "apl",
+            "bpp",
+            "b2b break",
+            "score"
+        ]
     );
     assert_eq!(first_table.rows.len(), 2);
     assert_eq!(
         first_table.rows[0],
-        vec!["c01", "2/2", "0.5000", "2.0000", "2.500000"]
+        vec!["c01", "2/2", "0.5000", "2.0000", "-", "0.0000", "0.0000", "2.500000"]
     );
-    assert_eq!(first_table.rows[1], vec!["c00", "0/2", "-", "-", "-"]);
+    assert_eq!(
+        first_table.rows[1],
+        vec!["c00", "0/2", "-", "-", "-", "-", "-", "-"]
+    );
     let rows = vec![
         Row {
             matches: 2,
@@ -605,7 +635,7 @@ fn table_formats_rows_and_sorts_by_score_and_app() {
             ..Row::default()
         },
     ];
-    let scored_table = table(&rows, "c", 4);
+    let scored_table = table(&rows, "c", 4, &default_formula()).unwrap();
     let labels: Vec<&str> = scored_table
         .rows
         .iter()
@@ -635,7 +665,7 @@ fn table_formats_rows_and_sorts_by_score_and_app() {
             ..Row::default()
         },
     ];
-    let zero_win_table = table(&rows, "a", 2);
+    let zero_win_table = table(&rows, "a", 2, &default_formula()).unwrap();
     let labels: Vec<&str> = zero_win_table
         .rows
         .iter()
@@ -851,6 +881,7 @@ fn pending_state_validates_and_round_trips_bytes() {
         promote_cap: parsed.promote_cap,
         position_start: parsed.position_start,
         match_options: parsed.match_options.clone(),
+        score_formula: parsed.score_formula.clone(),
         center: parsed.center.clone(),
         anchor: parsed.anchor.clone(),
         scales: parsed.scales.clone(),
@@ -920,6 +951,14 @@ fn state_validation_rejects_mismatched_config_and_corruption() {
         (
             "match options",
             Box::new(|state| state.match_options.moves += 1),
+        ),
+        (
+            "score formula mismatch",
+            Box::new(|state| state.score_formula = "winrate + 2 * app".to_string()),
+        ),
+        (
+            "score formula invalid",
+            Box::new(|state| state.score_formula = "winrate +".to_string()),
         ),
         (
             "scales length",
@@ -1135,6 +1174,7 @@ fn completed_state_validates_evaluations_and_pool() {
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         center: center.clone(),
         anchor: center.clone(),
         scales,
@@ -1199,6 +1239,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         first_moves: 3,
         second_attack: 2,
         second_moves: 2,
+        ..Outcome::default()
     };
     let state = TunerState {
         version: STATE_VERSION,
@@ -1212,6 +1253,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         promote_cap: 1,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         center: center.clone(),
         anchor: center.clone(),
         scales: default_scales(&center, &center),
@@ -1247,6 +1289,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         position_start: SIGMA,
         center: &center,
         match_options: &options,
+        score_formula: DEFAULT_SCORE_FORMULA,
         dim: DIM,
         generations: Some(2),
     };
@@ -1274,6 +1317,7 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
         position_start: SIGMA,
         center: &center,
         match_options: &options,
+        score_formula: DEFAULT_SCORE_FORMULA,
         dim: DIM,
         generations: Some(3),
     };
@@ -1405,6 +1449,7 @@ fn read_state_migrates_legacy_fixed_states() {
     let object = pending_value.as_object_mut().unwrap();
     object.remove("adaptive");
     object.remove("max_matches_per_anchor");
+    object.remove("score_formula");
     let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
     run.remove("next_matches_per_anchor");
     run.remove("matches_per_anchor_history");
@@ -1417,6 +1462,7 @@ fn read_state_migrates_legacy_fixed_states() {
     std::fs::write(&pending_path, serde_json::to_vec(&pending_value).unwrap()).unwrap();
     let pending = read_state(&pending_path).unwrap();
     assert!(!pending.adaptive);
+    assert_eq!(pending.score_formula, DEFAULT_SCORE_FORMULA);
     assert_eq!(pending.run.next_matches_per_anchor, MPA);
     assert!(pending.run.matches_per_anchor_history.is_empty());
     assert_eq!(
@@ -1443,6 +1489,7 @@ fn read_state_migrates_legacy_fixed_states() {
     let object = completed_value.as_object_mut().unwrap();
     object.remove("adaptive");
     object.remove("max_matches_per_anchor");
+    object.remove("score_formula");
     let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
     run.remove("next_matches_per_anchor");
     run.remove("matches_per_anchor_history");
@@ -1453,6 +1500,7 @@ fn read_state_migrates_legacy_fixed_states() {
     )
     .unwrap();
     let migrated = read_state(&completed_path).unwrap();
+    assert_eq!(migrated.score_formula, DEFAULT_SCORE_FORMULA);
     assert_eq!(migrated.run.next_matches_per_anchor, MPA);
     assert_eq!(migrated.run.matches_per_anchor_history, vec![MPA]);
     assert_eq!(validate_state(&migrated, &expected).unwrap(), 0);
@@ -1471,6 +1519,7 @@ fn run_rejects_invalid_reserve_before_spawning_engine() {
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         matches_per_anchor: 1,
         anchors: 1,
         promote_cap: 0,
@@ -1501,6 +1550,7 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         matches_per_anchor: 1,
         anchors: 1,
         promote_cap: 0,
@@ -1531,6 +1581,7 @@ fn run_rejects_invalid_adaptive_configuration_before_spawning_engine() {
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
+        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
         matches_per_anchor,
         anchors: 1,
         promote_cap: 0,
@@ -1659,6 +1710,7 @@ fn engine_expected<'a>(
         position_start: DEFAULT_POSITION_START,
         center: default_theta,
         match_options: options,
+        score_formula: DEFAULT_SCORE_FORMULA,
         dim,
         generations,
     }
@@ -1689,6 +1741,7 @@ fn engine_tuner_listen_matches_local() {
                 state_path,
                 anchor_output: None,
                 match_options: options.clone(),
+                score_formula: DEFAULT_SCORE_FORMULA.to_string(),
                 matches_per_anchor: 1,
                 anchors: 1,
                 promote_cap: 0,
@@ -1773,6 +1826,7 @@ fn engine_tuner_resume_cancel_and_validation() {
             state_path,
             anchor_output,
             match_options: options.clone(),
+            score_formula: DEFAULT_SCORE_FORMULA.to_string(),
             matches_per_anchor: 1,
             anchors: 3,
             promote_cap: 1,
@@ -2078,6 +2132,7 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
             state_path,
             anchor_output: None,
             match_options: options.clone(),
+            score_formula: DEFAULT_SCORE_FORMULA.to_string(),
             matches_per_anchor: 2,
             anchors: 2,
             promote_cap: 0,
@@ -2123,6 +2178,7 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
         position_start: DEFAULT_POSITION_START,
         center: &default_theta,
         match_options: &options,
+        score_formula: DEFAULT_SCORE_FORMULA,
         dim,
         generations: Some(3),
     };
@@ -2163,4 +2219,129 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
         Arc::new(DiscardReporter),
     ))
     .is_err());
+}
+
+#[test]
+fn outcome_records_apl_bpp_and_b2b_break_metrics_and_custom_formula() {
+    let formula =
+        ScoreFormula::parse("winrate + 0.5 * apl + 2 * bpp - 3 * b2b_break + 0.25 * app").unwrap();
+    let first = PlayerResult {
+        attack: 20,
+        raw_attack: 12,
+        clear: 4,
+        moves: 10,
+        dead: false,
+        b2b: 3,
+        b2b_break: 1,
+    };
+    let second = PlayerResult {
+        attack: 8,
+        raw_attack: 4,
+        clear: 2,
+        moves: 5,
+        dead: true,
+        b2b: 1,
+        b2b_break: 2,
+    };
+    let outcome = outcome_of(&match_result(first, second));
+    assert_eq!(outcome.score, 1.0);
+    let mut rows = vec![Row::default(); 2];
+    let target = JobTarget {
+        row: 0,
+        flip: false,
+        mirror_row: 1,
+        half: 1,
+    };
+    record_outcome(&mut rows, target, outcome);
+    let metrics = rows[0].metrics();
+    assert!((metrics.winrate - 1.0).abs() < 1e-12);
+    assert!((metrics.app - 1.2).abs() < 1e-12);
+    assert!((metrics.apl - 5.0).abs() < 1e-12);
+    assert!((metrics.bpp - 0.3).abs() < 1e-12);
+    assert!((metrics.b2b_break - 0.1).abs() < 1e-12);
+    let want = 1.0 + 2.5 + 0.6 - 0.3 + 0.3;
+    assert!((rows[0].score(&formula).unwrap() - want).abs() < 1e-12);
+    assert_eq!(rows[0].halves[1].metrics(), metrics);
+    assert_eq!(
+        (
+            rows[0].attack,
+            rows[0].clear,
+            rows[0].b2b,
+            rows[0].b2b_break
+        ),
+        (20, 4, 3, 1)
+    );
+    let mirror = rows[1].metrics();
+    assert!((mirror.winrate - 0.0).abs() < 1e-12);
+    assert!((mirror.app - 0.8).abs() < 1e-12);
+    assert!((mirror.apl - 4.0).abs() < 1e-12);
+    assert!((mirror.bpp - 0.2).abs() < 1e-12);
+    assert!((mirror.b2b_break - 0.4).abs() < 1e-12);
+    let scored = table(&rows, "c", 1, &formula).unwrap();
+    assert_eq!(scored.rows[0][0], "c00");
+    assert_eq!(scored.rows[0][4], "5.0000");
+    assert_eq!(scored.rows[0][5], "0.3000");
+    assert_eq!(scored.rows[0][6], "0.1000");
+    assert_eq!(scored.rows[0][7], "4.100000");
+    assert_eq!(scored.rows[1][7], "1.400000");
+}
+
+#[test]
+fn custom_formula_changes_table_order_and_rejects_runtime_division_by_zero() {
+    let rows = vec![
+        Row {
+            matches: 2,
+            wins: 1.0,
+            raw_attack: 4,
+            pieces: 2,
+            b2b_break: 4,
+            ..Row::default()
+        },
+        Row {
+            matches: 2,
+            wins: 1.0,
+            raw_attack: 4,
+            pieces: 2,
+            b2b: 4,
+            ..Row::default()
+        },
+    ];
+    let default_table = table(&rows, "c", 2, &default_formula()).unwrap();
+    assert_eq!(default_table.rows[0][0], "c00");
+    let bpp_table = table(&rows, "c", 2, &ScoreFormula::parse("bpp").unwrap()).unwrap();
+    assert_eq!(bpp_table.rows[0][0], "c01");
+    let zero_metric = table(&rows, "c", 2, &ScoreFormula::parse("app / apl").unwrap());
+    let error = zero_metric.unwrap_err().to_string();
+    assert!(error.contains("divides by zero"), "{error}");
+}
+
+#[test]
+fn run_rejects_invalid_score_formula_before_spawning_engine() {
+    let config = TunerConfig {
+        platform: Platform::Toj,
+        variant: crate::cmaes::Variant::Full,
+        population: 0,
+        adaptive: false,
+        max_matches_per_anchor: 0,
+        engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
+        threads: 1,
+        state_path: PathBuf::from("unused.json"),
+        anchor_output: None,
+        match_options: MatchOptions::default(),
+        matches_per_anchor: 1,
+        anchors: 1,
+        promote_cap: 0,
+        position_start: DEFAULT_POSITION_START,
+        seed: 1,
+        center: None,
+        anchor: None,
+        score_formula: "winrate + nope".to_string(),
+        generations: Some(1),
+        listen: None,
+        reserve: None,
+        reporter: Arc::new(DiscardReporter),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let error = run(config).unwrap_err();
+    assert!(format!("{error:#}").contains("unknown term"), "{error:#}");
 }

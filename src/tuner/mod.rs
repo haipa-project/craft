@@ -1,3 +1,4 @@
+mod formula;
 mod logic;
 mod state;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use crate::platform::Platform;
 use crate::progress::{pieces_per_second, reporter_log_sink, Metric, Reporter, Snapshot, Table};
 use crate::theta::{validate_theta, write_theta};
 
+use formula::ScoreFormula;
 use logic::{
     build_jobs, decode, default_scales, evaluations, format_g, history_match_total,
     make_seed_pairs, next_matches_per_anchor, null_ceiling, outcome_of, promote_anchors,
@@ -34,6 +36,7 @@ use state::{
     Pending, RunState, TunerState,
 };
 
+pub const DEFAULT_SCORE_FORMULA: &str = formula::DEFAULT_SCORE_FORMULA;
 pub const DEFAULT_ANCHORS: usize = 5;
 pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 2;
 pub const DEFAULT_PROMOTE_CAP: usize = 1;
@@ -45,6 +48,12 @@ pub const METHOD_CMAES: &str = "cmaes";
 
 const TRAINING_SEED: u64 = 0x9E3779B97F4A7C15;
 const BOARD_INTERVAL: Duration = Duration::from_millis(33);
+
+pub fn validate_score_formula(source: &str) -> std::result::Result<(), String> {
+    ScoreFormula::parse(source)
+        .map(|_| ())
+        .map_err(|error| format!("{error:#}"))
+}
 
 pub struct TunerConfig {
     pub platform: Platform,
@@ -64,6 +73,7 @@ pub struct TunerConfig {
     pub seed: u64,
     pub center: Option<Vec<f64>>,
     pub anchor: Option<Vec<f64>>,
+    pub score_formula: String,
     pub generations: Option<usize>,
     pub listen: Option<String>,
     pub reserve: Option<usize>,
@@ -158,6 +168,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         .match_options
         .validate()
         .map_err(anyhow::Error::msg)?;
+    let formula = ScoreFormula::parse(&config.score_formula)
+        .with_context(|| format!("invalid score formula {:?}", config.score_formula))?;
     let listen_reserve = if config.listen.is_some() {
         let reserve = config.reserve.unwrap_or(thread_count);
         if reserve == 0 || reserve > MAX_RESERVE {
@@ -251,6 +263,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             position_start: sigma0,
             center: &center,
             match_options: &config.match_options,
+            score_formula: &config.score_formula,
             dim,
             generations,
         };
@@ -290,7 +303,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         Some(limit) => limit.to_string(),
     };
     config.reporter.log(&format!(
-        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} adaptive={} max_matches_per_anchor={} state={}",
+        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} adaptive={} max_matches_per_anchor={} score_formula={} state={}",
         config.platform,
         dim,
         config.variant,
@@ -301,6 +314,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         matches_per_anchor,
         adaptive,
         max_matches_per_anchor,
+        formula.source(),
         config.state_path.display()
     ));
     config
@@ -432,6 +446,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             promote_cap,
             position_start: sigma0,
             match_options: config.match_options.clone(),
+            score_formula: config.score_formula.clone(),
             center: center.clone(),
             anchor: anchor_theta.clone(),
             scales: scales.clone(),
@@ -463,15 +478,31 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                     return;
                 }
                 let (original, target) = missing_targets[update.index];
-                let (candidate_table, anchor_table) = {
+                let tables = {
                     let mut progress = progress_state.lock().expect("tuner progress poisoned");
                     let outcome = outcome_of(&update.result);
                     progress.outcomes[original] = outcome;
                     record_outcome(&mut progress.rows, target, outcome);
                     progress.done_matches += 1;
-                    let candidate_table =
-                        table(&progress.rows[..population], "c", matches_per_candidate);
-                    let anchor_table = table(&progress.rows[population..], "a", anchor_matches);
+                    let candidate_table = table(
+                        &progress.rows[..population],
+                        "c",
+                        matches_per_candidate,
+                        &formula,
+                    );
+                    let anchor_table =
+                        table(&progress.rows[population..], "a", anchor_matches, &formula);
+                    let tables = match (candidate_table, anchor_table) {
+                        (Ok(candidate_table), Ok(anchor_table)) => {
+                            Some((candidate_table, anchor_table))
+                        }
+                        (Err(error), _) | (_, Err(error)) => {
+                            if progress.save_error.is_none() {
+                                progress.save_error = Some(error);
+                            }
+                            None
+                        }
+                    };
                     if progress.save_error.is_none() {
                         if let Err(error) =
                             checkpoint.save(&progress.outcomes, progress.done_matches)
@@ -479,7 +510,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                             progress.save_error = Some(error);
                         }
                     }
-                    (candidate_table, anchor_table)
+                    tables
                 };
                 let pieces = update.result.first.moves + update.result.second.moves;
                 counters.global_pieces.fetch_add(pieces, Ordering::Relaxed);
@@ -524,8 +555,10 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                         counters.evaluations.load(Ordering::Relaxed).to_string(),
                     ),
                 ];
-                snapshot.table = Some(candidate_table);
-                snapshot.anchors = Some(anchor_table);
+                if let Some((candidate_table, anchor_table)) = tables {
+                    snapshot.table = Some(candidate_table);
+                    snapshot.anchors = Some(anchor_table);
+                }
                 if done > 0 && done < total_matches {
                     snapshot.eta_ms =
                         (elapsed_ms as u128 * (total_matches - done) as u128 / done as u128) as u64;
@@ -599,11 +632,11 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             if row.matches == 0 {
                 continue;
             }
-            win_rates[index] = row.wins / row.matches as f64;
-            if row.pieces > 0 {
-                apps[index] = row.raw_attack as f64 / row.pieces as f64;
-            }
-            scores[index] = win_rates[index] + apps[index];
+            win_rates[index] = row.metrics().winrate;
+            apps[index] = row.app();
+            scores[index] = row
+                .score(&formula)
+                .with_context(|| format!("cannot evaluate score formula for entry {index}"))?;
         }
         let solutions: Vec<Solution> = (0..population)
             .map(|candidate| Solution {
@@ -643,19 +676,20 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                 top = candidate;
             }
         }
+        let top_metrics = rows[top].metrics();
         let finished_sigma = optimizer.sigma();
         let finished_axis_ratio = optimizer.axis_ratio();
         let seconds = start.elapsed().as_secs_f64();
         let ceiling = null_ceiling(gen_now.saturating_mul(population), matches_per_candidate);
         let top_z = win_rate_z(win_rates[top], matches_per_candidate);
-        let (rank_rho, split, has_split) = split_half(&rows);
+        let (rank_rho, split, has_split) = split_half(&rows, &formula)?;
         let (rank_label, split_label) = if has_split {
             (format!("{rank_rho:.3}"), format!("{split:.3}"))
         } else {
             ("na".to_string(), "na".to_string())
         };
-        let anchor_label = reliability(&rows[population..]);
-        let (_, candidate_split, candidate_has_split) = split_half(&rows[..population]);
+        let anchor_label = reliability(&rows[population..], &formula)?;
+        let (_, candidate_split, candidate_has_split) = split_half(&rows[..population], &formula)?;
         let candidate_label = if candidate_has_split {
             format!("{candidate_split:.3}")
         } else {
@@ -680,6 +714,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             promote_cap,
             position_start: sigma0,
             match_options: config.match_options.clone(),
+            score_formula: config.score_formula.clone(),
             center: center.clone(),
             anchor: anchor_theta.clone(),
             scales: scales.clone(),
@@ -697,11 +732,14 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         };
         write_state(&config.state_path, &final_state)?;
         config.reporter.log(&format!(
-            "generation={} anchors={} top_winrate={:.6} top_app={:.6} top_score={} sigma={} axis_ratio={} evaluations={} mpa={} next_mpa={} seconds={:.3} null_ceiling={:.6} top_z={:.3} rank_rho={} split_half={} anchor_half={} candidate_half={}",
+            "generation={} anchors={} top_winrate={:.6} top_app={:.6} top_apl={:.6} top_bpp={:.6} top_b2b_break={:.6} top_score={} sigma={} axis_ratio={} evaluations={} mpa={} next_mpa={} seconds={:.3} null_ceiling={:.6} top_z={:.3} rank_rho={} split_half={} anchor_half={} candidate_half={}",
             gen_now,
             generation_anchor_count,
             win_rates[top],
             apps[top],
+            top_metrics.apl,
+            top_metrics.bpp,
+            top_metrics.b2b_break,
             format_g(scores[top], 6),
             format_g(finished_sigma, 6),
             format_g(finished_axis_ratio, 6),
@@ -720,6 +758,9 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             Metric::new("anchors", generation_anchor_count.to_string()),
             Metric::new("top win rate", format!("{:.6}", win_rates[top])),
             Metric::new("top app", format!("{:.6}", apps[top])),
+            Metric::new("top apl", format!("{:.6}", top_metrics.apl)),
+            Metric::new("top bpp", format!("{:.6}", top_metrics.bpp)),
+            Metric::new("top b2b break", format!("{:.6}", top_metrics.b2b_break)),
             Metric::new("top score", format_g(scores[top], 6)),
             Metric::new("null ceiling", format!("{:.6}", ceiling)),
             Metric::new("rank rho", rank_label),
@@ -732,8 +773,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             Metric::new("mpa", effective_mpa.to_string()),
             Metric::new("seconds", format!("{:.3}", seconds)),
         ];
-        let candidate_table = table(&rows[..population], "c", matches_per_candidate);
-        let anchor_table = table(&rows[population..], "a", anchor_matches);
+        let candidate_table = table(&rows[..population], "c", matches_per_candidate, &formula)?;
+        let anchor_table = table(&rows[population..], "a", anchor_matches, &formula)?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let mut snapshot = Snapshot::new("tune");
         snapshot.state = "running".to_string();

@@ -169,6 +169,8 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 2,
                 moves: 8,
                 dead: false,
+                b2b: 1,
+                b2b_break: 0,
             },
             PlayerResult {
                 attack: 0,
@@ -176,6 +178,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 0,
                 moves: 8,
                 dead: false,
+                ..PlayerResult::default()
             },
         ),
         (
@@ -186,6 +189,8 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 2,
                 moves: 8,
                 dead: false,
+                b2b: 1,
+                b2b_break: 0,
             },
             PlayerResult {
                 attack: 5,
@@ -193,6 +198,8 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 2,
                 moves: 8,
                 dead: false,
+                b2b: 2,
+                b2b_break: 0,
             },
         ),
         (
@@ -203,6 +210,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 2,
                 moves: 8,
                 dead: false,
+                ..PlayerResult::default()
             },
             PlayerResult {
                 attack: 0,
@@ -210,6 +218,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 clear: 0,
                 moves: 8,
                 dead: false,
+                ..PlayerResult::default()
             },
         ),
     ];
@@ -280,6 +289,7 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 0,
                 moves: 37,
                 dead: true,
+                ..PlayerResult::default()
             },
             PlayerResult {
                 attack: 0,
@@ -287,6 +297,7 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 0,
                 moves: 37,
                 dead: true,
+                ..PlayerResult::default()
             },
         ),
         (
@@ -301,6 +312,8 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 5,
                 moves: 52,
                 dead: true,
+                b2b: 2,
+                b2b_break: 1,
             },
             PlayerResult {
                 attack: 4,
@@ -308,6 +321,8 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 5,
                 moves: 52,
                 dead: true,
+                b2b: 2,
+                b2b_break: 1,
             },
         ),
         (
@@ -322,6 +337,7 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 117,
                 moves: 150,
                 dead: false,
+                ..PlayerResult::default()
             },
             PlayerResult {
                 attack: 158,
@@ -329,6 +345,7 @@ fn zero_theta_top_edge_placements_are_pinned() {
                 clear: 106,
                 moves: 150,
                 dead: false,
+                ..PlayerResult::default()
             },
         ),
     ];

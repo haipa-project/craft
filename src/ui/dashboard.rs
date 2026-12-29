@@ -347,6 +347,12 @@ const TUNE_FIELDS: &[FieldDef] = &[
         FieldKind::Text,
         "Optional theta output file; the pool's top anchor is written after every generation.",
     ),
+    field(
+        "score_formula",
+        "Score formula",
+        FieldKind::Text,
+        "Tuner objective as arithmetic over winrate, app (attack per piece), apl (attack per line), bpp (b2b clears per piece), and b2b_break (b2b breaks per piece), with + - * / and parentheses. Default: winrate + app.",
+    ),
 ];
 
 const COMPARE_FIELDS: &[FieldDef] = &[
@@ -568,6 +574,7 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
         (Page::Tune, "position_start") => config.tune.position_start.to_string(),
         (Page::Tune, "state") => config.tune.state.clone(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output.clone(),
+        (Page::Tune, "score_formula") => config.tune.score_formula.clone(),
         (Page::Compare, "theta_first") => config.compare.theta_first.clone(),
         (Page::Compare, "engine_first") => {
             effective_engine_override_name(config, &config.compare.engine_first)
@@ -683,6 +690,7 @@ fn assign_text(
         (Page::Tune, "position_start") => config.tune.position_start = parse_float_value(text)?,
         (Page::Tune, "state") => config.tune.state = text.to_string(),
         (Page::Tune, "anchor_output") => config.tune.anchor_output = text.to_string(),
+        (Page::Tune, "score_formula") => config.tune.score_formula = text.to_string(),
         (Page::Compare, "theta_first") => config.compare.theta_first = text.to_string(),
         (Page::Compare, "budget_first") => {
             config.compare.budget_first = parse_optional_integer(text)?
@@ -2116,6 +2124,7 @@ fn build_tuner_config(
         center,
         anchor,
         generations: None,
+        score_formula: prefs.score_formula.clone(),
         listen,
         reserve,
         reporter,

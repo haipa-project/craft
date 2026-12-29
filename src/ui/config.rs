@@ -38,6 +38,7 @@ pub const TUNE_FIELD_IDS: &[&str] = &[
     "position_start",
     "state",
     "anchor_output",
+    "score_formula",
 ];
 
 pub const COMPARE_FIELD_IDS: &[&str] = &[
@@ -193,6 +194,7 @@ pub struct TunePrefs {
     pub position_start: f64,
     pub state: String,
     pub anchor_output: String,
+    pub score_formula: String,
 }
 
 impl Default for TunePrefs {
@@ -209,6 +211,7 @@ impl Default for TunePrefs {
             position_start: DEFAULT_POSITION_START,
             state: DEFAULT_STATE_FILE.to_string(),
             anchor_output: String::new(),
+            score_formula: crate::tuner::DEFAULT_SCORE_FORMULA.to_string(),
         }
     }
 }
@@ -260,6 +263,9 @@ impl TunePrefs {
         }
         if self.state.trim().is_empty() {
             errors.push("state: must be a file path".to_string());
+        }
+        if let Err(message) = crate::tuner::validate_score_formula(&self.score_formula) {
+            errors.push(format!("score_formula: {message}"));
         }
         finish(errors)
     }
@@ -943,6 +949,10 @@ mod tests {
         );
         assert_eq!(config.tune.promote_cap, Some(DEFAULT_PROMOTE_CAP));
         assert_eq!(config.tune.position_start, DEFAULT_POSITION_START);
+        assert_eq!(
+            config.tune.score_formula,
+            crate::tuner::DEFAULT_SCORE_FORMULA
+        );
         assert_eq!(config.board, BoardPrefs::default());
         assert!(config.board.visible);
         assert!(!config.board.sync);
@@ -1011,6 +1021,7 @@ mod tests {
         config.shared.log = "shared.log".to_string();
         config.tune.anchors = 12;
         config.tune.position_start = 0.45;
+        config.tune.score_formula = "winrate + 0.5 * app - b2b_break".to_string();
         config.compare.games = 64;
         config.compare.seeds = "11,12".to_string();
         config.compare.theta_first = "a.bin".to_string();
@@ -1044,6 +1055,7 @@ mod tests {
         assert!(raw.contains("\"budget\": 250"));
         assert!(raw.contains("\"engine_first\": \"engine_a\""));
         assert!(raw.contains("\"budget_second\": 80"));
+        assert!(raw.contains("\"score_formula\": \"winrate + 0.5 * app - b2b_break\""));
         assert!(raw.contains("\"engine_second\": \"engine_b\""));
     }
 
@@ -1310,6 +1322,17 @@ mod tests {
             ..TunePrefs::default()
         };
         assert!(fixed.validate().is_ok());
+        let invalid = TunePrefs {
+            score_formula: "winrate + nope".to_string(),
+            ..TunePrefs::default()
+        };
+        let errors = invalid.validate().unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with("score_formula:") && error.contains("unknown term")),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -1318,6 +1341,10 @@ mod tests {
         fs::write(&path, "{\"version\":3,\"tune\":{\"anchors\":3}}").unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
+        assert_eq!(
+            loaded.config.tune.score_formula,
+            crate::tuner::DEFAULT_SCORE_FORMULA
+        );
         assert_eq!(loaded.config.board, BoardPrefs::default());
         fs::write(
             &path,

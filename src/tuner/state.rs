@@ -10,8 +10,13 @@ use crate::game::MatchOptions;
 use crate::platform::Platform;
 use crate::theta::validate_theta;
 
+use super::formula::{ScoreFormula, DEFAULT_SCORE_FORMULA};
 use super::logic::{generation_anchors, history_match_total, Anchor, Outcome};
 use super::{METHOD_CMAES, STATE_VERSION};
+
+fn default_score_formula() -> String {
+    DEFAULT_SCORE_FORMULA.to_string()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct TunerState {
@@ -28,6 +33,8 @@ pub(crate) struct TunerState {
     pub(crate) promote_cap: usize,
     pub(crate) position_start: f64,
     pub(crate) match_options: MatchOptions,
+    #[serde(default = "default_score_formula")]
+    pub(crate) score_formula: String,
     pub(crate) center: Vec<f64>,
     pub(crate) anchor: Vec<f64>,
     pub(crate) scales: Vec<f64>,
@@ -73,6 +80,7 @@ pub(crate) struct ExpectedState<'a> {
     pub(crate) position_start: f64,
     pub(crate) center: &'a [f64],
     pub(crate) match_options: &'a MatchOptions,
+    pub(crate) score_formula: &'a str,
     pub(crate) dim: usize,
     pub(crate) generations: Option<usize>,
 }
@@ -89,6 +97,7 @@ pub(crate) struct CheckpointContext {
     pub(crate) promote_cap: usize,
     pub(crate) position_start: f64,
     pub(crate) match_options: MatchOptions,
+    pub(crate) score_formula: String,
     pub(crate) center: Vec<f64>,
     pub(crate) anchor: Vec<f64>,
     pub(crate) scales: Vec<f64>,
@@ -129,6 +138,7 @@ impl CheckpointContext {
             promote_cap: self.promote_cap,
             position_start: self.position_start,
             match_options: self.match_options.clone(),
+            score_formula: self.score_formula.clone(),
             center: self.center.clone(),
             anchor: self.anchor.clone(),
             scales: self.scales.clone(),
@@ -279,6 +289,17 @@ pub(crate) fn validate_state(state: &TunerState, expected: &ExpectedState) -> Re
     }
     if state.match_options != *expected.match_options {
         bail!("state match options do not match the configured match options");
+    }
+    let state_formula = ScoreFormula::parse(&state.score_formula)
+        .with_context(|| format!("state score formula {:?} is invalid", state.score_formula))?;
+    let expected_formula = ScoreFormula::parse(expected.score_formula)
+        .context("configured score formula is invalid")?;
+    if state_formula != expected_formula {
+        bail!(
+            "state score formula {:?}, want {:?}",
+            state.score_formula,
+            expected.score_formula
+        );
     }
     if state.scales.len() != expected.dim {
         bail!("state scales have the wrong dimension");

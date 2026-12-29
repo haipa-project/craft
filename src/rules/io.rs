@@ -407,7 +407,10 @@ pub fn resolve_turn(
     garbage_rng: &mut Mt19937_64,
 ) -> TurnOutcome {
     let garbage_clear = clears_garbage(cleared_rows, battle.garbage_height);
+    let was_b2b = battle.b2b;
     let result = attack_with_garbage(battle, clear, spin, perfect_clear, garbage_clear);
+    let b2b_clear = battle.b2b > was_b2b;
+    let b2b_break = clear > 0 && was_b2b > 0 && battle.b2b == 0;
     let cleared_garbage = cleared_garbage_rows(cleared_rows, battle.garbage_height);
     battle.garbage_height = (battle.garbage_height - cleared_garbage).max(0);
     let mut outgoing_packets = [0u64; 4];
@@ -429,6 +432,8 @@ pub fn resolve_turn(
         outgoing_packets,
         outgoing_count,
         dead,
+        b2b_clear,
+        b2b_break,
     }
 }
 
@@ -1228,7 +1233,8 @@ mod tests {
                 outgoing: 0,
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
-                dead: false
+                dead: false,
+                ..TurnOutcome::default()
             }
         );
         assert_eq!(battle.pieces, 1);
@@ -1246,7 +1252,8 @@ mod tests {
                 outgoing: 0,
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
-                dead: false
+                dead: false,
+                ..TurnOutcome::default()
             }
         );
         assert_eq!(
@@ -1263,7 +1270,8 @@ mod tests {
                 outgoing: 0,
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
-                dead: false
+                dead: false,
+                ..TurnOutcome::default()
             }
         );
         assert!(battle.under_attack.empty());
@@ -1381,5 +1389,33 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(IoRules::make_bag(&mut a), rng::make_bag(&mut b));
         }
+    }
+
+    #[test]
+    fn resolve_turn_tracks_b2b_clears_and_breaks() {
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        let quad = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
+        assert!(quad.b2b_clear);
+        assert!(!quad.b2b_break);
+        assert_eq!(battle.b2b, 1);
+        let quiet = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
+        assert!(!quiet.b2b_clear);
+        assert!(!quiet.b2b_break);
+        assert_eq!(battle.b2b, 1);
+        let quad = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
+        assert!(quad.b2b_clear);
+        assert_eq!(battle.b2b, 2);
+        let single = resolve_turn(&mut battle, &mut board, 1, 0, Spin::None, false, &mut rng);
+        assert!(!single.b2b_clear);
+        assert!(single.b2b_break);
+        assert_eq!(battle.b2b, 0);
+        let plain = resolve_turn(&mut battle, &mut board, 1, 0, Spin::None, false, &mut rng);
+        assert!(!plain.b2b_clear);
+        assert!(!plain.b2b_break);
+        let quad = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
+        assert!(quad.b2b_clear);
+        assert!(!quad.b2b_break);
     }
 }

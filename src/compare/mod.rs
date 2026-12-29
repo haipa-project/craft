@@ -659,6 +659,7 @@ mod tests {
             clear,
             moves,
             dead,
+            ..PlayerResult::default()
         }
     }
 

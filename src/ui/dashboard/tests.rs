@@ -392,8 +392,8 @@ fn focus_navigation_wraps_and_keeps_focus_visible() {
     for _ in 0..5 {
         press(&mut app, KeyCode::Up);
     }
-    assert_eq!(app.focus, 10);
-    assert_eq!(app.scroll, 7);
+    assert_eq!(app.focus, 11);
+    assert_eq!(app.scroll, 8);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.focus, 0);
     assert_eq!(app.scroll, 0);
@@ -744,7 +744,12 @@ fn form_scrolls_when_more_fields_than_height() {
     let text = buffer_text(&buffer);
     assert!(text.contains("Anchor output"), "{text}");
     assert!(text.contains("State file"), "{text}");
-    assert!(text.contains("of 11"), "{text}");
+    assert!(text.contains("of 12"), "{text}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.focus, 11);
+    let text = buffer_text(&render_buffer(80, 12, &mut app));
+    assert!(text.contains("Score formula"), "{text}");
+    assert!(text.contains("winrate + app"), "{text}");
 }
 
 #[test]
@@ -964,4 +969,35 @@ fn config_helpers_build_match_options_theta_and_seeds() {
     );
     assert!(resolve_listen(true, "bad", None).is_err());
     assert!(resolve_listen(true, "127.0.0.1:4321", Some(0)).is_err());
+}
+
+#[test]
+fn score_formula_field_edits_and_validates() {
+    let mut app = test_dashboard();
+    app.switch_page(Page::Tune);
+    app.focus = 11;
+    assert_eq!(
+        field_value(&app.config, Page::Tune, "score_formula"),
+        "winrate + app"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "winrate + app");
+    clear_edit(&mut app);
+    for ch in "winrate + apl - b2b_break".chars() {
+        press_char(&mut app, ch);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.tune.score_formula, "winrate + apl - b2b_break");
+    assert!(app.config.tune.validate().is_ok());
+    press(&mut app, KeyCode::Enter);
+    clear_edit(&mut app);
+    for ch in "winrate + nope".chars() {
+        press_char(&mut app, ch);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(app.editing.is_none());
+    assert_eq!(app.config.tune.score_formula, "winrate + nope");
+    assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
+    let status = app.status.as_ref().unwrap();
+    assert!(status.text.contains("Score formula"), "{}", status.text);
 }

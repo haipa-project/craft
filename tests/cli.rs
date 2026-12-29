@@ -103,6 +103,26 @@ fn tune_help_lists_standard_defaults() {
         "{stdout}"
     );
     assert!(stdout.contains("--no-adaptive"), "{stdout}");
+    assert!(stdout.contains("--score-formula <FORMULA>"), "{stdout}");
+    assert!(stdout.contains("winrate + app"), "{stdout}");
+}
+
+#[test]
+fn tune_rejects_invalid_score_formula_before_starting_engine() {
+    let output = Command::new(binary())
+        .args([
+            "tune",
+            "--score-formula",
+            "winrate + nope",
+            "--engine",
+            "/nonexistent/haipa_engine",
+        ])
+        .output()
+        .expect("run tune with invalid score formula");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("unknown term"), "unexpected stderr: {error}");
+    assert!(error.contains("b2b_break"), "unexpected stderr: {error}");
 }
 
 #[test]

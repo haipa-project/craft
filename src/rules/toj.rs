@@ -119,11 +119,17 @@ pub fn resolve_turn(
     perfect_clear: bool,
     garbage_rng: &mut Mt19937_64,
 ) -> TurnOutcome {
+    let was_b2b = battle.b2b;
+    let b2b_clear = clear > 0 && (clear == 4 || spin != Spin::None);
     let attack = attack(battle, clear, spin, perfect_clear);
     let raw_attack = attack;
     let outgoing = cancel(battle, attack);
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
-    TurnOutcome::single(attack, raw_attack, outgoing, dead)
+    TurnOutcome {
+        b2b_clear,
+        b2b_break: was_b2b && clear > 0 && !b2b_clear,
+        ..TurnOutcome::single(attack, raw_attack, outgoing, dead)
+    }
 }
 
 pub fn engine_state(battle: &TojBattle) -> Value {
@@ -481,5 +487,30 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(TojRules::make_bag(&mut a), rng::make_bag(&mut b));
         }
+    }
+
+    #[test]
+    fn resolve_turn_tracks_b2b_clears_and_breaks() {
+        let mut battle = TojBattle::default();
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        let quad = resolve_turn(&mut battle, &mut board, 4, Spin::None, false, &mut rng);
+        assert!(quad.b2b_clear);
+        assert!(!quad.b2b_break);
+        assert!(battle.b2b);
+        let quiet = resolve_turn(&mut battle, &mut board, 0, Spin::None, false, &mut rng);
+        assert!(!quiet.b2b_clear);
+        assert!(!quiet.b2b_break);
+        assert!(battle.b2b);
+        let single = resolve_turn(&mut battle, &mut board, 1, Spin::None, false, &mut rng);
+        assert!(!single.b2b_clear);
+        assert!(single.b2b_break);
+        assert!(!battle.b2b);
+        let plain = resolve_turn(&mut battle, &mut board, 2, Spin::None, false, &mut rng);
+        assert!(!plain.b2b_clear);
+        assert!(!plain.b2b_break);
+        let spin = resolve_turn(&mut battle, &mut board, 1, Spin::Mini, false, &mut rng);
+        assert!(spin.b2b_clear);
+        assert!(!spin.b2b_break);
     }
 }

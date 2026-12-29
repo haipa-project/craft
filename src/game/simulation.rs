@@ -212,6 +212,8 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         self.raw_released += outcome.raw_attack;
         self.sync_raw_attack();
         self.stats.clear += clear as u64;
+        self.stats.b2b += u64::from(outcome.b2b_clear);
+        self.stats.b2b_break += u64::from(outcome.b2b_break);
         if outcome.dead {
             self.stats.dead = true;
         }

@@ -33,6 +33,8 @@ impl FingerprintHasher {
         self.mix(player.clear);
         self.mix(player.moves);
         self.mix(u64::from(player.dead));
+        self.mix(player.b2b);
+        self.mix(player.b2b_break);
     }
 
     pub fn finish_hex(&self) -> String {
@@ -129,9 +131,15 @@ mod tests {
             clear: 2,
             moves: 7,
             dead: true,
+            ..PlayerResult::default()
         };
         hasher.mix_player(&first);
-        assert_eq!(hasher.finish_hex(), "00091db97f879dfc");
+        assert_eq!(hasher.finish_hex(), "352aa5d9e9c6c15c");
+        let mut changed = first.clone();
+        changed.b2b = 1;
+        let mut changed_hasher = FingerprintHasher::new();
+        changed_hasher.mix_player(&changed);
+        assert_ne!(changed_hasher.finish_hex(), "352aa5d9e9c6c15c");
 
         let mut hasher = FingerprintHasher::new();
         let player = PlayerResult {
@@ -140,6 +148,7 @@ mod tests {
             clear: 3,
             moves: 4,
             dead: false,
+            ..PlayerResult::default()
         };
         hasher.mix_player(&player);
         let player = PlayerResult {
@@ -148,9 +157,10 @@ mod tests {
             clear: 5,
             moves: 9,
             dead: true,
+            ..PlayerResult::default()
         };
         hasher.mix_player(&player);
-        assert_eq!(hasher.finish_hex(), "d012973b0fdf24d1");
+        assert_eq!(hasher.finish_hex(), "bf5427bb305eead9");
 
         let mut hasher = FingerprintHasher::new();
         hasher.mix(0);

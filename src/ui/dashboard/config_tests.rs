@@ -96,6 +96,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         position_start: 0.5,
         state: "state.json".to_string(),
         anchor_output: "out.bin".to_string(),
+        score_formula: "winrate + 0.5 * app".to_string(),
     };
     let config = build_tuner_config(
         &shared,
@@ -117,6 +118,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.center, Some(vec![0.0, 0.0]));
     assert_eq!(config.anchor, Some(vec![7.0, 8.0]));
     assert_eq!(config.position_start, 0.5);
+    assert_eq!(config.score_formula, "winrate + 0.5 * app");
     assert_eq!(config.state_path, PathBuf::from("state.json"));
     assert_eq!(config.anchor_output, Some(PathBuf::from("out.bin")));
     assert_eq!(config.listen, Some("127.0.0.1:5000".to_string()));
