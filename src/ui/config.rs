@@ -10,12 +10,14 @@ use serde_json::Value;
 use crate::platform::Platform;
 use crate::progress::{DEFAULT_BOARD_RATE_TENTHS, MAX_BOARD_RATE_TENTHS, MIN_BOARD_RATE_TENTHS};
 
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 pub const CONFIG_DIR_NAME: &str = "haipa-craft";
 pub const CONFIG_FILE_NAME: &str = "tui.json";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:4321";
-pub const DEFAULT_ANCHORS: usize = 8;
-pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 8;
+pub const DEFAULT_ANCHORS: usize = crate::tuner::DEFAULT_ANCHORS;
+pub const DEFAULT_MATCHES_PER_ANCHOR: usize = crate::tuner::DEFAULT_MATCHES_PER_ANCHOR;
+pub const DEFAULT_PROMOTE_CAP: usize = crate::tuner::DEFAULT_PROMOTE_CAP;
+pub const DEFAULT_MAX_MATCHES_PER_ANCHOR: usize = crate::tuner::DEFAULT_MAX_MATCHES_PER_ANCHOR;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
 pub const DEFAULT_COMPARE_GAMES: u64 = 128;
 pub const DEFAULT_STATE_FILE: &str = "cmaes_state.json";
@@ -28,6 +30,8 @@ pub const TUNE_FIELD_IDS: &[&str] = &[
     "threads",
     "anchors",
     "matches_per_anchor",
+    "adaptive",
+    "max_matches_per_anchor",
     "promote_cap",
     "center",
     "anchor",
@@ -181,6 +185,8 @@ pub struct TunePrefs {
     pub threads: Option<usize>,
     pub anchors: usize,
     pub matches_per_anchor: usize,
+    pub adaptive: bool,
+    pub max_matches_per_anchor: usize,
     pub promote_cap: Option<usize>,
     pub center: String,
     pub anchor: String,
@@ -195,7 +201,9 @@ impl Default for TunePrefs {
             threads: None,
             anchors: DEFAULT_ANCHORS,
             matches_per_anchor: DEFAULT_MATCHES_PER_ANCHOR,
-            promote_cap: None,
+            adaptive: true,
+            max_matches_per_anchor: DEFAULT_MAX_MATCHES_PER_ANCHOR,
+            promote_cap: Some(DEFAULT_PROMOTE_CAP),
             center: "defaults".to_string(),
             anchor: "defaults".to_string(),
             position_start: DEFAULT_POSITION_START,
@@ -218,6 +226,25 @@ impl TunePrefs {
         }
         if self.matches_per_anchor == 0 {
             errors.push("matches_per_anchor: must be at least 1".to_string());
+        }
+        if self.max_matches_per_anchor == 0 {
+            errors.push("max_matches_per_anchor: must be at least 1".to_string());
+        }
+        if self.adaptive && self.matches_per_anchor == 1 {
+            errors.push(
+                "matches_per_anchor: must be at least 2 when adaptive re-evaluation is on"
+                    .to_string(),
+            );
+        }
+        if self.adaptive
+            && self.matches_per_anchor > 0
+            && self.max_matches_per_anchor > 0
+            && self.max_matches_per_anchor < self.matches_per_anchor
+        {
+            errors.push(
+                "max_matches_per_anchor: must be at least matches_per_anchor when adaptive re-evaluation is on"
+                    .to_string(),
+            );
         }
         if self.promote_cap == Some(0) {
             errors.push("promote_cap: must be at least 1 when set".to_string());
@@ -580,7 +607,7 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         )));
     }
     if version < CONFIG_VERSION {
-        migrate_legacy_config(&mut value);
+        migrate_config(&mut value, version);
     }
     let object = value.as_object().expect("value was checked as an object");
     let mut warnings = Vec::new();
@@ -648,6 +675,36 @@ pub fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         warning,
         save_blocked: false,
     })
+}
+
+fn migrate_config(value: &mut Value, version: u32) {
+    if version < 2 {
+        migrate_legacy_config(value);
+    }
+    migrate_tune_adaptive_fields(value);
+    if let Some(root) = value.as_object_mut() {
+        root.insert("version".to_string(), Value::from(CONFIG_VERSION));
+    }
+}
+
+fn migrate_tune_adaptive_fields(value: &mut Value) {
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    let Some(tune) = root.get_mut("tune").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if !tune.contains_key("adaptive") {
+        tune.insert("adaptive".to_string(), Value::Bool(false));
+    }
+    if !tune.contains_key("max_matches_per_anchor") {
+        let matches = tune
+            .get("matches_per_anchor")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_MATCHES_PER_ANCHOR as u64);
+        let max = matches.max(DEFAULT_MAX_MATCHES_PER_ANCHOR as u64);
+        tune.insert("max_matches_per_anchor".to_string(), Value::from(max));
+    }
 }
 
 fn migrate_legacy_config(value: &mut Value) {
@@ -879,6 +936,12 @@ mod tests {
         );
         assert_eq!(config.tune.anchors, DEFAULT_ANCHORS);
         assert_eq!(config.tune.matches_per_anchor, DEFAULT_MATCHES_PER_ANCHOR);
+        assert!(config.tune.adaptive);
+        assert_eq!(
+            config.tune.max_matches_per_anchor,
+            DEFAULT_MAX_MATCHES_PER_ANCHOR
+        );
+        assert_eq!(config.tune.promote_cap, Some(DEFAULT_PROMOTE_CAP));
         assert_eq!(config.tune.position_start, DEFAULT_POSITION_START);
         assert_eq!(config.board, BoardPrefs::default());
         assert!(config.board.visible);
@@ -1172,15 +1235,93 @@ mod tests {
     }
 
     #[test]
+    fn version_two_preferences_migrate_adaptive_fields_without_changing_saved_behavior() {
+        let (_dir, path) = temp_path();
+        let legacy = r#"{
+            "version": 2,
+            "tune": {
+                "threads": null,
+                "anchors": 5,
+                "matches_per_anchor": 8,
+                "promote_cap": 1,
+                "center": "zero",
+                "anchor": "zero",
+                "position_start": 0.3,
+                "state": "cmaes_state.json",
+                "anchor_output": "best_param.bin"
+            }
+        }"#;
+        fs::write(&path, legacy).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("version 2"), "{warning}");
+        assert!(warning.contains("version 3"), "{warning}");
+        assert!(!loaded.config.tune.adaptive);
+        assert_eq!(loaded.config.tune.max_matches_per_anchor, 8);
+        assert_eq!(loaded.config.tune.matches_per_anchor, 8);
+        assert_eq!(loaded.config.tune.anchors, 5);
+        assert_eq!(loaded.config.tune.promote_cap, Some(1));
+        assert!(loaded.config.validate().is_ok());
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        save_config_to(&path, &loaded.config).unwrap();
+        let reloaded = load_config_from(&path).unwrap();
+        assert!(reloaded.warning.is_none(), "{:?}", reloaded.warning);
+        assert_eq!(reloaded.config, loaded.config);
+        let migrated = load_config_from(&path).unwrap().config;
+        assert_eq!(migrated.version, CONFIG_VERSION);
+        assert!(!migrated.tune.adaptive);
+        assert_eq!(migrated.tune.max_matches_per_anchor, 8);
+    }
+
+    #[test]
+    fn tune_adaptive_validation_rejects_impossible_schedules() {
+        let prefs = TunePrefs {
+            matches_per_anchor: 1,
+            ..TunePrefs::default()
+        };
+        assert!(prefs
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.starts_with("matches_per_anchor:")));
+        let mut prefs = TunePrefs {
+            adaptive: true,
+            matches_per_anchor: 8,
+            max_matches_per_anchor: 4,
+            ..TunePrefs::default()
+        };
+        assert!(prefs
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.starts_with("max_matches_per_anchor:")));
+        prefs.adaptive = false;
+        assert!(prefs.validate().is_ok());
+        prefs.max_matches_per_anchor = 0;
+        assert!(prefs
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.starts_with("max_matches_per_anchor:")));
+        let fixed = TunePrefs {
+            adaptive: false,
+            matches_per_anchor: 1,
+            max_matches_per_anchor: 4,
+            ..TunePrefs::default()
+        };
+        assert!(fixed.validate().is_ok());
+    }
+
+    #[test]
     fn board_preferences_load_defaults_and_reject_invalid_rates() {
         let (_dir, path) = temp_path();
-        fs::write(&path, "{\"version\":2,\"tune\":{\"anchors\":3}}").unwrap();
+        fs::write(&path, "{\"version\":3,\"tune\":{\"anchors\":3}}").unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(loaded.config.board, BoardPrefs::default());
         fs::write(
             &path,
-            "{\"version\":2,\"board\":{\"visible\":false,\"sync\":true,\"rate\":12.3}}",
+            "{\"version\":3,\"board\":{\"visible\":false,\"sync\":true,\"rate\":12.3}}",
         )
         .unwrap();
         let loaded = load_config_from(&path).unwrap();
@@ -1195,7 +1336,7 @@ mod tests {
         );
         fs::write(
             &path,
-            "{\"version\":2,\"board\":{\"visible\":true,\"sync\":false,\"rate\":30.05,\"extra\":1}}",
+            "{\"version\":3,\"board\":{\"visible\":true,\"sync\":false,\"rate\":30.05,\"extra\":1}}",
         )
         .unwrap();
         let loaded = load_config_from(&path).unwrap();
@@ -1218,14 +1359,14 @@ mod tests {
     #[test]
     fn engine_preferences_load_from_top_level_and_are_validated() {
         let (_dir, path) = temp_path();
-        let legacy = "{\"version\":2,\"tune\":{\"anchors\":3}}";
+        let legacy = "{\"version\":3,\"tune\":{\"anchors\":3}}";
         fs::write(&path, legacy).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(loaded.config.engines_dir, DEFAULT_ENGINES_DIR);
         assert!(loaded.config.engine.is_empty());
         let selected =
-            "{\"version\":2,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
+            "{\"version\":3,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
         fs::write(&path, selected).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);

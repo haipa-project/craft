@@ -141,7 +141,14 @@ fn field_definitions_match_config_field_ids() {
         field_value(&config, Page::Tune, "threads"),
         default_threads().to_string()
     );
-    assert_eq!(field_value(&config, Page::Tune, "promote_cap"), "0");
+    assert_eq!(field_value(&config, Page::Tune, "anchors"), "5");
+    assert_eq!(field_value(&config, Page::Tune, "matches_per_anchor"), "2");
+    assert_eq!(field_value(&config, Page::Tune, "adaptive"), "Yes");
+    assert_eq!(
+        field_value(&config, Page::Tune, "max_matches_per_anchor"),
+        "4"
+    );
+    assert_eq!(field_value(&config, Page::Tune, "promote_cap"), "1");
     assert_eq!(
         field_value(&config, Page::Connect, "workers"),
         default_threads().to_string()
@@ -385,8 +392,8 @@ fn focus_navigation_wraps_and_keeps_focus_visible() {
     for _ in 0..5 {
         press(&mut app, KeyCode::Up);
     }
-    assert_eq!(app.focus, 8);
-    assert_eq!(app.scroll, 5);
+    assert_eq!(app.focus, 10);
+    assert_eq!(app.scroll, 7);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.focus, 0);
     assert_eq!(app.scroll, 0);
@@ -398,7 +405,7 @@ fn editing_text_commits_cancels_and_deletes() {
     app.switch_page(Page::Tune);
     app.focus = 1;
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.editing.as_ref().unwrap().buffer, "8");
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "5");
     press(&mut app, KeyCode::Backspace);
     press_char(&mut app, '1');
     press_char(&mut app, '6');
@@ -457,14 +464,15 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
         field_value(&app.config, Page::Tune, "threads"),
         default_threads().to_string()
     );
-    app.focus = 3;
+    app.focus = 5;
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.editing.as_ref().unwrap().buffer, "0");
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "1");
+    clear_edit(&mut app);
     press(&mut app, KeyCode::Enter);
     assert!(app.editing.is_none());
     assert_eq!(app.config.tune.promote_cap, None);
     assert!(app.config.tune.validate().is_ok());
-    app.focus = 6;
+    app.focus = 8;
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.editing.as_ref().unwrap().buffer, "0.3");
     for _ in 0..3 {
@@ -488,10 +496,41 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
 }
 
 #[test]
+fn adaptive_toggle_and_max_matches_field_edit_tune_preferences() {
+    let mut app = test_dashboard();
+    app.switch_page(Page::Tune);
+    app.focus = 3;
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.config.tune.adaptive);
+    assert_eq!(field_value(&app.config, Page::Tune, "adaptive"), "No");
+    press_char(&mut app, ' ');
+    assert!(app.config.tune.adaptive);
+    app.focus = 4;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "4");
+    clear_edit(&mut app);
+    press_char(&mut app, '8');
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.tune.max_matches_per_anchor, 8);
+    assert_eq!(
+        field_value(&app.config, Page::Tune, "max_matches_per_anchor"),
+        "8"
+    );
+    assert!(app.config.tune.validate().is_ok());
+    app.focus = 2;
+    press(&mut app, KeyCode::Enter);
+    clear_edit(&mut app);
+    press_char(&mut app, '1');
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.config.tune.matches_per_anchor, 1);
+    assert!(app.config.tune.validate().is_err());
+}
+
+#[test]
 fn q_r_and_question_mark_are_text_while_editing() {
     let mut app = test_dashboard();
     app.switch_page(Page::Tune);
-    app.focus = 4;
+    app.focus = 6;
     press(&mut app, KeyCode::Enter);
     assert_eq!(press_char(&mut app, 'q'), SetupAction::None);
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
@@ -651,6 +690,8 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
     );
     assert!(text.contains("Threads"), "{text}");
     assert!(text.contains("Matches per anchor"), "{text}");
+    assert!(text.contains("Adaptive"), "{text}");
+    assert!(text.contains("Max matches/anchor"), "{text}");
     assert!(text.contains("Promote cap"), "{text}");
     assert!(text.contains("Center theta"), "{text}");
     assert!(!text.contains("(default)"), "{text}");
@@ -677,7 +718,7 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
         text.contains("warning: old preferences were migrated"),
         "{text}"
     );
-    app.focus = 3;
+    app.focus = 6;
     press(&mut app, KeyCode::Enter);
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
@@ -695,15 +736,15 @@ fn form_scrolls_when_more_fields_than_height() {
     assert!(text.contains("fields 1-"), "{text}");
     assert!(text.contains("Threads"), "{text}");
     assert!(!text.contains("Anchor output"), "{text}");
-    for _ in 0..8 {
+    for _ in 0..10 {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(app.focus, 8);
+    assert_eq!(app.focus, 10);
     let buffer = render_buffer(80, 12, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("Anchor output"), "{text}");
     assert!(text.contains("State file"), "{text}");
-    assert!(text.contains("of 9"), "{text}");
+    assert!(text.contains("of 11"), "{text}");
 }
 
 #[test]
@@ -869,7 +910,7 @@ fn narrow_and_tiny_renders_do_not_panic() {
         app.help_visible = true;
         let _ = render_buffer(width, height, &mut app);
         app.help_visible = false;
-        app.focus = 3;
+        app.focus = 5;
         press(&mut app, KeyCode::Enter);
         let _ = render_buffer(width, height, &mut app);
         press(&mut app, KeyCode::Esc);

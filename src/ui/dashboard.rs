@@ -300,10 +300,22 @@ const TUNE_FIELDS: &[FieldDef] = &[
         "Games each candidate plays against each anchor per generation; seats alternate.",
     ),
     field(
+        "adaptive",
+        "Adaptive",
+        FieldKind::Toggle,
+        "Increase matches per anchor after a generation when candidate split-half reliability is low, up to Max matches per anchor.",
+    ),
+    field(
+        "max_matches_per_anchor",
+        "Max matches/anchor",
+        FieldKind::Integer,
+        "Upper limit for adaptive re-evaluation matches per anchor. Default 4.",
+    ),
+    field(
         "promote_cap",
         "Promote cap",
         FieldKind::OptionalInteger,
-        "Maximum candidates promoted into the anchor pool per generation. 0 means unlimited.",
+        "Maximum candidates promoted into the anchor pool per generation. 0 means unlimited. Default 1.",
     ),
     field(
         "center",
@@ -548,6 +560,8 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
             .to_string(),
         (Page::Tune, "anchors") => config.tune.anchors.to_string(),
         (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor.to_string(),
+        (Page::Tune, "adaptive") => bool_text(config.tune.adaptive),
+        (Page::Tune, "max_matches_per_anchor") => config.tune.max_matches_per_anchor.to_string(),
         (Page::Tune, "promote_cap") => config.tune.promote_cap.unwrap_or(0).to_string(),
         (Page::Tune, "center") => config.tune.center.clone(),
         (Page::Tune, "anchor") => config.tune.anchor.clone(),
@@ -657,6 +671,9 @@ fn assign_text(
         (Page::Tune, "threads") => config.tune.threads = parse_optional_integer(text)?,
         (Page::Tune, "anchors") => config.tune.anchors = parse_integer(text)?,
         (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor = parse_integer(text)?,
+        (Page::Tune, "max_matches_per_anchor") => {
+            config.tune.max_matches_per_anchor = parse_integer(text)?
+        }
         (Page::Tune, "promote_cap") => {
             let value: Option<usize> = parse_optional_integer(text)?;
             config.tune.promote_cap = value.filter(|value| *value != 0);
@@ -689,6 +706,10 @@ fn toggle_field(config: &mut TuiConfig, page: Page, id: &str) -> bool {
     match (page, id) {
         (Page::Shared, "serve") => {
             config.shared.serve = !config.shared.serve;
+            true
+        }
+        (Page::Tune, "adaptive") => {
+            config.tune.adaptive = !config.tune.adaptive;
             true
         }
         _ => false,
@@ -2076,8 +2097,12 @@ fn build_tuner_config(
         platform: shared.platform,
         variant: crate::cmaes::Variant::Full,
         population: 0,
-        adaptive: false,
-        max_matches_per_anchor: 0,
+        adaptive: prefs.adaptive,
+        max_matches_per_anchor: if prefs.adaptive {
+            prefs.max_matches_per_anchor
+        } else {
+            0
+        },
         engine_binary: engine,
         threads: prefs.threads.unwrap_or(0),
         state_path: PathBuf::from(prefs.state.trim()),

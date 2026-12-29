@@ -34,8 +34,10 @@ use state::{
     Pending, RunState, TunerState,
 };
 
-pub const DEFAULT_ANCHORS: usize = 8;
-pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 8;
+pub const DEFAULT_ANCHORS: usize = 5;
+pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 2;
+pub const DEFAULT_PROMOTE_CAP: usize = 1;
+pub const DEFAULT_MAX_MATCHES_PER_ANCHOR: usize = 4;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
 pub const ADAPTIVE_MAX_FACTOR: usize = 4;
 pub const STATE_VERSION: u32 = 1;

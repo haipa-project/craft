@@ -73,22 +73,29 @@ struct TuneArgs {
     population: usize,
     #[arg(
         long,
-        help = "Increase re-evaluation rounds when candidate split-half reliability drops below 0.5"
+        conflicts_with = "no_adaptive",
+        help = "Increase re-evaluation rounds when candidate split-half reliability drops below 0.5 (default)"
     )]
     adaptive: bool,
     #[arg(
         long,
-        default_value_t = 0,
-        help = "Maximum matches per anchor with --adaptive; 0 uses 4x matches-per-anchor"
+        conflicts_with = "adaptive",
+        help = "Disable adaptive re-evaluation"
     )]
-    max_matches_per_anchor: usize,
+    no_adaptive: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Maximum matches per anchor with adaptive re-evaluation (default 4)"
+    )]
+    max_matches_per_anchor: Option<usize>,
     #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
     threads: Option<usize>,
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = tuner::DEFAULT_ANCHORS)]
     anchors: usize,
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = tuner::DEFAULT_MATCHES_PER_ANCHOR)]
     matches_per_anchor: usize,
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = tuner::DEFAULT_PROMOTE_CAP)]
     promote_cap: usize,
     #[arg(long, default_value_t = 0.3)]
     position_start: f64,
@@ -303,16 +310,20 @@ fn run_tune(
     if args.population == 1 {
         bail!("population must be at least 2");
     }
-    if args.max_matches_per_anchor != 0 && !args.adaptive {
-        bail!("max-matches-per-anchor requires adaptive re-evaluation");
-    }
-    if args.adaptive && args.matches_per_anchor == 1 {
+    let adaptive = args.adaptive || !args.no_adaptive;
+    let requested_max = args.max_matches_per_anchor.filter(|value| *value != 0);
+    let max_matches_per_anchor = if adaptive {
+        requested_max.unwrap_or(tuner::DEFAULT_MAX_MATCHES_PER_ANCHOR)
+    } else {
+        if requested_max.is_some() {
+            bail!("max-matches-per-anchor requires adaptive re-evaluation");
+        }
+        0
+    };
+    if adaptive && args.matches_per_anchor == 1 {
         bail!("adaptive re-evaluation requires matches-per-anchor at least 2");
     }
-    if args.adaptive
-        && args.max_matches_per_anchor != 0
-        && args.max_matches_per_anchor < args.matches_per_anchor
-    {
+    if adaptive && max_matches_per_anchor < args.matches_per_anchor {
         bail!("max-matches-per-anchor must be at least matches-per-anchor");
     }
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
@@ -331,8 +342,8 @@ fn run_tune(
         platform: args.platform,
         variant: args.variant,
         population: args.population,
-        adaptive: args.adaptive,
-        max_matches_per_anchor: args.max_matches_per_anchor,
+        adaptive,
+        max_matches_per_anchor,
         engine_binary: engine,
         threads,
         state_path: args.state,

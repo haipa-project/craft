@@ -79,6 +79,33 @@ fn tune_rejects_invalid_population_before_starting_engine() {
 }
 
 #[test]
+fn tune_help_lists_standard_defaults() {
+    let output = Command::new(binary())
+        .args(["tune", "--help"])
+        .output()
+        .expect("run tune --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--anchors <ANCHORS>\n          [default: 5]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("--matches-per-anchor <MATCHES_PER_ANCHOR>\n          [default: 2]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("--promote-cap <PROMOTE_CAP>\n          [default: 1]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Maximum matches per anchor with adaptive re-evaluation (default 4)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("--no-adaptive"), "{stdout}");
+}
+
+#[test]
 fn tune_rejects_invalid_adaptive_flags_before_starting_engine() {
     let cases: Vec<(&[&str], &str)> = vec![
         (
@@ -86,7 +113,11 @@ fn tune_rejects_invalid_adaptive_flags_before_starting_engine() {
             "adaptive re-evaluation requires matches-per-anchor at least 2",
         ),
         (
-            &["--max-matches-per-anchor", "4"],
+            &["--matches-per-anchor", "1"],
+            "adaptive re-evaluation requires matches-per-anchor at least 2",
+        ),
+        (
+            &["--no-adaptive", "--max-matches-per-anchor", "4"],
             "max-matches-per-anchor requires adaptive re-evaluation",
         ),
         (

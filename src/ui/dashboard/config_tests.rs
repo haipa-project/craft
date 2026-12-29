@@ -60,9 +60,11 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.state_path, PathBuf::from("cmaes_state.json"));
     assert!(config.anchor_output.is_none());
     assert_eq!(config.match_options.budget, 100);
-    assert_eq!(config.anchors, 8);
-    assert_eq!(config.matches_per_anchor, 8);
-    assert_eq!(config.promote_cap, 0);
+    assert_eq!(config.anchors, 5);
+    assert_eq!(config.matches_per_anchor, 2);
+    assert!(config.adaptive);
+    assert_eq!(config.max_matches_per_anchor, 4);
+    assert_eq!(config.promote_cap, 1);
     assert_eq!(config.position_start, 0.3);
     assert_eq!(config.seed, 1);
     assert!(config.center.is_none());
@@ -86,6 +88,8 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
         threads: Some(4),
         anchors: 3,
         matches_per_anchor: 2,
+        adaptive: true,
+        max_matches_per_anchor: 4,
         promote_cap: Some(1),
         center: "zero".to_string(),
         anchor: theta_path.to_str().unwrap().to_string(),
@@ -107,6 +111,8 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.match_options.budget, 250);
     assert_eq!(config.anchors, 3);
     assert_eq!(config.matches_per_anchor, 2);
+    assert!(config.adaptive);
+    assert_eq!(config.max_matches_per_anchor, 4);
     assert_eq!(config.promote_cap, 1);
     assert_eq!(config.center, Some(vec![0.0, 0.0]));
     assert_eq!(config.anchor, Some(vec![7.0, 8.0]));
@@ -115,6 +121,22 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.anchor_output, Some(PathBuf::from("out.bin")));
     assert_eq!(config.listen, Some("127.0.0.1:5000".to_string()));
     assert_eq!(config.reserve, Some(3));
+    let fixed = TunePrefs {
+        adaptive: false,
+        max_matches_per_anchor: 9,
+        ..TunePrefs::default()
+    };
+    let config = build_tuner_config(
+        &SharedPrefs::default(),
+        &fixed,
+        engine.clone(),
+        &defaults,
+        reporter.clone(),
+        cancel.clone(),
+    )
+    .unwrap();
+    assert!(!config.adaptive);
+    assert_eq!(config.max_matches_per_anchor, 0);
     let broken = TunePrefs {
         anchors: 0,
         ..TunePrefs::default()
