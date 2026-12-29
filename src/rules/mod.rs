@@ -45,6 +45,33 @@ impl TurnOutcome {
             dead,
         }
     }
+
+    pub fn neutralize(first: &mut Self, second: &mut Self) {
+        let shared = first.outgoing.min(second.outgoing);
+        if shared == 0 {
+            return;
+        }
+        Self::cancel_outgoing(first, shared);
+        Self::cancel_outgoing(second, shared);
+    }
+
+    fn cancel_outgoing(&mut self, mut amount: u64) {
+        self.outgoing -= amount;
+        let mut kept = [0u64; 4];
+        let mut count = 0usize;
+        for index in 0..self.outgoing_count {
+            let mut packet = self.outgoing_packets[index];
+            let canceled = packet.min(amount);
+            packet -= canceled;
+            amount -= canceled;
+            if packet > 0 {
+                kept[count] = packet;
+                count += 1;
+            }
+        }
+        self.outgoing_packets = kept;
+        self.outgoing_count = count;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +149,52 @@ mod tests {
         const {
             assert!(IoRules::DELIVER_IMMEDIATELY);
         }
+    }
+
+    #[test]
+    fn neutralizing_simultaneous_outgoing_attacks_leaves_only_net_damage() {
+        let mut first = TurnOutcome::single(5, 5, 5, false);
+        let mut second = TurnOutcome::single(3, 3, 3, false);
+        TurnOutcome::neutralize(&mut first, &mut second);
+        assert_eq!(first.outgoing, 2);
+        assert_eq!(first.outgoing_count, 1);
+        assert_eq!(first.outgoing_packets, [2, 0, 0, 0]);
+        assert_eq!(second.outgoing, 0);
+        assert_eq!(second.outgoing_count, 0);
+        assert_eq!(second.outgoing_packets, [0; 4]);
+        assert_eq!(first.attack, 5);
+        assert_eq!(second.attack, 3);
+
+        let mut first = TurnOutcome::single(3, 3, 3, false);
+        let mut second = TurnOutcome::single(5, 5, 5, false);
+        TurnOutcome::neutralize(&mut first, &mut second);
+        assert_eq!(first.outgoing, 0);
+        assert_eq!(second.outgoing, 2);
+
+        let mut first = TurnOutcome::single(4, 4, 4, false);
+        let mut second = TurnOutcome::single(4, 4, 4, false);
+        TurnOutcome::neutralize(&mut first, &mut second);
+        assert_eq!(first.outgoing, 0);
+        assert_eq!(second.outgoing, 0);
+
+        let mut first = TurnOutcome::default();
+        let mut second = TurnOutcome::single(6, 6, 6, false);
+        TurnOutcome::neutralize(&mut first, &mut second);
+        assert_eq!(first.outgoing, 0);
+        assert_eq!(second.outgoing, 6);
+
+        let mut first = TurnOutcome {
+            outgoing: 6,
+            outgoing_packets: [2, 2, 2, 0],
+            outgoing_count: 3,
+            ..TurnOutcome::default()
+        };
+        let mut second = TurnOutcome::single(0, 0, 3, false);
+        TurnOutcome::neutralize(&mut first, &mut second);
+        assert_eq!(first.outgoing, 3);
+        assert_eq!(first.outgoing_count, 2);
+        assert_eq!(first.outgoing_packets, [1, 2, 0, 0]);
+        assert_eq!(second.outgoing, 0);
     }
 
     #[test]

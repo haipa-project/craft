@@ -256,7 +256,7 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
                 first: expected_first,
                 second: expected_second
             },
-            "{platform} match result must match the validated C++ MatchSim parity result"
+            "{platform} match result must match the pinned golden result"
         );
     }
 }
@@ -298,15 +298,15 @@ fn zero_theta_top_edge_placements_are_pinned() {
             PlayerResult {
                 attack: 4,
                 raw_attack: 4,
-                clear: 6,
-                moves: 50,
+                clear: 5,
+                moves: 52,
                 dead: true,
             },
             PlayerResult {
                 attack: 4,
                 raw_attack: 4,
-                clear: 6,
-                moves: 50,
+                clear: 5,
+                moves: 52,
                 dead: true,
             },
         ),

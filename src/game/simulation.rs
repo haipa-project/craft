@@ -371,6 +371,7 @@ fn play_turns<R: PlatformRules>(
             return Err(MatchError::Canceled);
         }
         let mut first_outcome: Option<TurnOutcome> = None;
+        let mut second_outcome: Option<TurnOutcome> = None;
         let mut first_done = false;
         let mut second_done = false;
         let mut force_first = false;
@@ -397,9 +398,12 @@ fn play_turns<R: PlatformRules>(
                         }
                         if second_done {
                             if !R::DELIVER_IMMEDIATELY {
-                                if let Some(outcome) = &first_outcome {
-                                    second.receive_outcome(outcome);
-                                }
+                                exchange_outcomes(
+                                    &mut first,
+                                    &mut second,
+                                    &mut first_outcome,
+                                    &mut second_outcome,
+                                );
                             }
                             let finished =
                                 first.stats.dead || second.stats.dead || turn + 1 == options.moves;
@@ -442,11 +446,18 @@ fn play_turns<R: PlatformRules>(
                     MoveAttempt::Placed(outcome) => {
                         second_done = true;
                         force_second = false;
-                        first.receive_outcome(&outcome);
-                        if !R::DELIVER_IMMEDIATELY {
-                            if let Some(outcome) = &first_outcome {
-                                second.receive_outcome(outcome);
+                        second_outcome = Some(outcome);
+                        if R::DELIVER_IMMEDIATELY {
+                            if let Some(outcome) = &second_outcome {
+                                first.receive_outcome(outcome);
                             }
+                        } else if first_done {
+                            exchange_outcomes(
+                                &mut first,
+                                &mut second,
+                                &mut first_outcome,
+                                &mut second_outcome,
+                            );
                         }
                         let finished =
                             first.stats.dead || second.stats.dead || turn + 1 == options.moves;
@@ -479,6 +490,22 @@ fn play_turns<R: PlatformRules>(
         first: first.stats,
         second: second.stats,
     })
+}
+
+fn exchange_outcomes<R: PlatformRules>(
+    first: &mut PlayerRuntime<R>,
+    second: &mut PlayerRuntime<R>,
+    first_outcome: &mut Option<TurnOutcome>,
+    second_outcome: &mut Option<TurnOutcome>,
+) {
+    let (Some(mut first_move), Some(mut second_move)) =
+        (first_outcome.take(), second_outcome.take())
+    else {
+        return;
+    };
+    TurnOutcome::neutralize(&mut first_move, &mut second_move);
+    first.receive_outcome(&second_move);
+    second.receive_outcome(&first_move);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -606,6 +633,51 @@ mod tests {
         toj.raw_released = 12;
         toj.sync_raw_attack();
         assert_eq!(toj.stats.raw_attack, 12);
+    }
+
+    #[test]
+    fn exchange_outcomes_neutralizes_simultaneous_toj_attacks() {
+        let mut first = PlayerRuntime::<TojRules>::new(1);
+        let mut second = PlayerRuntime::<TojRules>::new(2);
+        let mut first_outcome = Some(TurnOutcome::single(5, 5, 5, false));
+        let mut second_outcome = Some(TurnOutcome::single(3, 3, 3, false));
+        exchange_outcomes(
+            &mut first,
+            &mut second,
+            &mut first_outcome,
+            &mut second_outcome,
+        );
+        assert_eq!(TojRules::garbage_meter(&first.battle).active, 0);
+        assert_eq!(TojRules::garbage_meter(&second.battle).active, 2);
+
+        let mut first = PlayerRuntime::<TojRules>::new(1);
+        let mut second = PlayerRuntime::<TojRules>::new(2);
+        let mut first_outcome = Some(TurnOutcome::single(3, 3, 3, false));
+        let mut second_outcome = Some(TurnOutcome::single(5, 5, 5, false));
+        exchange_outcomes(
+            &mut first,
+            &mut second,
+            &mut first_outcome,
+            &mut second_outcome,
+        );
+        assert_eq!(TojRules::garbage_meter(&first.battle).active, 2);
+        assert_eq!(TojRules::garbage_meter(&second.battle).active, 0);
+    }
+
+    #[test]
+    fn exchange_outcomes_neutralizes_simultaneous_botris_attacks() {
+        let mut first = PlayerRuntime::<BotrisRules>::new(1);
+        let mut second = PlayerRuntime::<BotrisRules>::new(2);
+        let mut first_outcome = Some(TurnOutcome::single(5, 5, 5, false));
+        let mut second_outcome = Some(TurnOutcome::single(3, 3, 3, false));
+        exchange_outcomes(
+            &mut first,
+            &mut second,
+            &mut first_outcome,
+            &mut second_outcome,
+        );
+        assert_eq!(BotrisRules::garbage_meter(&first.battle).pending, 0);
+        assert_eq!(BotrisRules::garbage_meter(&second.battle).pending, 2);
     }
 
     #[test]
