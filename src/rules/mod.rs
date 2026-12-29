@@ -63,8 +63,8 @@ impl TurnOutcome {
         self.outgoing -= amount;
         let mut kept = [0u64; 4];
         let mut count = 0usize;
-        for index in 0..self.outgoing_count {
-            let mut packet = self.outgoing_packets[index];
+        for &original in self.outgoing_packets.iter().take(self.outgoing_count) {
+            let mut packet = original;
             let canceled = packet.min(amount);
             packet -= canceled;
             amount -= canceled;

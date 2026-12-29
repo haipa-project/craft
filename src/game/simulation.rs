@@ -250,8 +250,8 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             self.receive(0);
             return;
         }
-        for index in 0..outcome.outgoing_count {
-            self.receive(outcome.outgoing_packets[index]);
+        for &packet in outcome.outgoing_packets.iter().take(outcome.outgoing_count) {
+            self.receive(packet);
         }
     }
 

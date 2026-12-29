@@ -416,8 +416,8 @@ pub fn resolve_turn(
     let mut outgoing_packets = [0u64; 4];
     let mut outgoing_count = 0usize;
     let mut outgoing = 0u64;
-    for index in 0..result.packet_count {
-        let net = cancel(battle, result.packets[index]);
+    for &packet in result.packets.iter().take(result.packet_count) {
+        let net = cancel(battle, packet);
         if net > 0 {
             outgoing_packets[outgoing_count] = net;
             outgoing_count += 1;
