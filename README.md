@@ -62,7 +62,7 @@ An explicit `--engine` passed when opening the TUI overrides the Shared selector
 
 ### Terminal output and TUI keys
 
-On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command. `tune --variant full|sep|simple` selects the covariance model (default `full`), `--population N` overrides the default population size (default `4 + floor(3 ln d)`), and `--generations N` stops after N generations.
+On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command. `tune --variant full|sep|simple` selects the covariance model (default `full`), `--population N` overrides the default population size (default `4 + floor(3 ln d)`), `--generations N` stops after N generations, and `--adaptive --max-matches-per-anchor N` doubles matches per anchor when candidate split-half reliability drops below 0.5 (capped at N, default `4 * matches-per-anchor`).
 
 Dashboard while browsing:
 
