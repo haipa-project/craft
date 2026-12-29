@@ -10,14 +10,11 @@ use serde_json::Value;
 use crate::platform::Platform;
 use crate::progress::{DEFAULT_BOARD_RATE_TENTHS, MAX_BOARD_RATE_TENTHS, MIN_BOARD_RATE_TENTHS};
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 pub const CONFIG_DIR_NAME: &str = "haipa-craft";
 pub const CONFIG_FILE_NAME: &str = "tui.json";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:4321";
-pub const DEFAULT_ANCHORS: usize = crate::tuner::DEFAULT_ANCHORS;
-pub const DEFAULT_MATCHES_PER_ANCHOR: usize = crate::tuner::DEFAULT_MATCHES_PER_ANCHOR;
 pub const DEFAULT_PROMOTE_CAP: usize = crate::tuner::DEFAULT_PROMOTE_CAP;
-pub const DEFAULT_MAX_MATCHES_PER_ANCHOR: usize = crate::tuner::DEFAULT_MAX_MATCHES_PER_ANCHOR;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
 pub const DEFAULT_COMPARE_GAMES: u64 = 128;
 pub const DEFAULT_STATE_FILE: &str = "cmaes_state.json";
@@ -28,10 +25,7 @@ pub const BOARD_FIELD_IDS: &[&str] = &["visible", "sync", "rate"];
 
 pub const TUNE_FIELD_IDS: &[&str] = &[
     "threads",
-    "anchors",
-    "matches_per_anchor",
     "adaptive",
-    "max_matches_per_anchor",
     "promote_cap",
     "center",
     "anchor",
@@ -184,10 +178,7 @@ impl BoardPrefs {
 #[serde(default, rename_all = "snake_case")]
 pub struct TunePrefs {
     pub threads: Option<usize>,
-    pub anchors: usize,
-    pub matches_per_anchor: usize,
     pub adaptive: bool,
-    pub max_matches_per_anchor: usize,
     pub promote_cap: Option<usize>,
     pub center: String,
     pub anchor: String,
@@ -201,10 +192,7 @@ impl Default for TunePrefs {
     fn default() -> Self {
         Self {
             threads: None,
-            anchors: DEFAULT_ANCHORS,
-            matches_per_anchor: DEFAULT_MATCHES_PER_ANCHOR,
             adaptive: true,
-            max_matches_per_anchor: DEFAULT_MAX_MATCHES_PER_ANCHOR,
             promote_cap: Some(DEFAULT_PROMOTE_CAP),
             center: "defaults".to_string(),
             anchor: "defaults".to_string(),
@@ -223,31 +211,6 @@ impl TunePrefs {
             if threads == 0 || threads > 256 {
                 errors.push("threads: must be between 1 and 256".to_string());
             }
-        }
-        if self.anchors == 0 {
-            errors.push("anchors: must be at least 1".to_string());
-        }
-        if self.matches_per_anchor == 0 {
-            errors.push("matches_per_anchor: must be at least 1".to_string());
-        }
-        if self.max_matches_per_anchor == 0 {
-            errors.push("max_matches_per_anchor: must be at least 1".to_string());
-        }
-        if self.adaptive && self.matches_per_anchor == 1 {
-            errors.push(
-                "matches_per_anchor: must be at least 2 when adaptive re-evaluation is on"
-                    .to_string(),
-            );
-        }
-        if self.adaptive
-            && self.matches_per_anchor > 0
-            && self.max_matches_per_anchor > 0
-            && self.max_matches_per_anchor < self.matches_per_anchor
-        {
-            errors.push(
-                "max_matches_per_anchor: must be at least matches_per_anchor when adaptive re-evaluation is on"
-                    .to_string(),
-            );
         }
         if self.promote_cap == Some(0) {
             errors.push("promote_cap: must be at least 1 when set".to_string());
@@ -687,29 +650,24 @@ fn migrate_config(value: &mut Value, version: u32) {
     if version < 2 {
         migrate_legacy_config(value);
     }
-    migrate_tune_adaptive_fields(value);
+    migrate_tune_fields(value, version);
     if let Some(root) = value.as_object_mut() {
         root.insert("version".to_string(), Value::from(CONFIG_VERSION));
     }
 }
 
-fn migrate_tune_adaptive_fields(value: &mut Value) {
+fn migrate_tune_fields(value: &mut Value, version: u32) {
     let Some(root) = value.as_object_mut() else {
         return;
     };
     let Some(tune) = root.get_mut("tune").and_then(Value::as_object_mut) else {
         return;
     };
-    if !tune.contains_key("adaptive") {
+    if version < 3 && !tune.contains_key("adaptive") {
         tune.insert("adaptive".to_string(), Value::Bool(false));
     }
-    if !tune.contains_key("max_matches_per_anchor") {
-        let matches = tune
-            .get("matches_per_anchor")
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_MATCHES_PER_ANCHOR as u64);
-        let max = matches.max(DEFAULT_MAX_MATCHES_PER_ANCHOR as u64);
-        tune.insert("max_matches_per_anchor".to_string(), Value::from(max));
+    for key in ["anchors", "matches_per_anchor", "max_matches_per_anchor"] {
+        tune.remove(key);
     }
 }
 
@@ -940,13 +898,7 @@ mod tests {
             Page::ALL,
             [Page::Tune, Page::Connect, Page::Compare, Page::Shared]
         );
-        assert_eq!(config.tune.anchors, DEFAULT_ANCHORS);
-        assert_eq!(config.tune.matches_per_anchor, DEFAULT_MATCHES_PER_ANCHOR);
         assert!(config.tune.adaptive);
-        assert_eq!(
-            config.tune.max_matches_per_anchor,
-            DEFAULT_MAX_MATCHES_PER_ANCHOR
-        );
         assert_eq!(config.tune.promote_cap, Some(DEFAULT_PROMOTE_CAP));
         assert_eq!(config.tune.position_start, DEFAULT_POSITION_START);
         assert_eq!(
@@ -1019,7 +971,7 @@ mod tests {
         config.shared.serve = true;
         config.shared.listen = "0.0.0.0:4400".to_string();
         config.shared.log = "shared.log".to_string();
-        config.tune.anchors = 12;
+        config.tune.promote_cap = Some(3);
         config.tune.position_start = 0.45;
         config.tune.score_formula = "winrate + 0.5 * app - b2b_break".to_string();
         config.compare.games = 64;
@@ -1045,7 +997,10 @@ mod tests {
         assert_eq!(names, vec![CONFIG_FILE_NAME.to_string()]);
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.trim_end().ends_with('}'));
-        assert!(raw.contains("\"matches_per_anchor\""));
+        assert!(!raw.contains("\"anchors\""));
+        assert!(!raw.contains("\"matches_per_anchor\""));
+        assert!(!raw.contains("\"max_matches_per_anchor\""));
+        assert!(raw.contains("\"promote_cap\": 3"));
         assert!(raw.contains("\"engines_dir\": \"/opt/haipa-engines\""));
         assert!(raw.contains("\"engine\": \"haipa_engine_v2\""));
         assert!(raw.contains("\"board\""));
@@ -1102,14 +1057,14 @@ mod tests {
         assert!(loaded.save_blocked);
         assert!(loaded.warning.unwrap().contains("malformed"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "[1, 2, 3]");
-        let bad_type = "{\"version\":1,\"tune\":{\"anchors\":\"many\"}}";
+        let bad_type = "{\"version\":1,\"tune\":{\"adaptive\":\"many\"}}";
         fs::write(&path, bad_type).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config, TuiConfig::default());
         assert!(loaded.save_blocked);
         assert!(loaded.warning.unwrap().contains("malformed"));
         assert_eq!(fs::read_to_string(&path).unwrap(), bad_type);
-        let future = "{\"version\":99,\"tune\":{\"anchors\":3}}";
+        let future = "{\"version\":99,\"tune\":{\"promote_cap\":2}}";
         fs::write(&path, future).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded.config, TuiConfig::default());
@@ -1209,7 +1164,7 @@ mod tests {
         assert_eq!(loaded.config.shared.reserve, Some(4));
         assert_eq!(loaded.config.shared.log, "compare.log");
         assert_eq!(loaded.config.tune.threads, Some(3));
-        assert_eq!(loaded.config.tune.anchors, 6);
+        assert!(!loaded.config.tune.adaptive);
         assert_eq!(loaded.config.compare.games, 32);
         assert_eq!(loaded.config.compare.seeds, "7");
         assert_eq!(loaded.config.connect.address, "10.0.0.1:4321");
@@ -1224,15 +1179,10 @@ mod tests {
     #[test]
     fn unknown_fields_warn_and_are_not_persisted() {
         let (_dir, path) = temp_path();
-        let raw = "{\"version\":1,\"tune\":{\"anchors\":3,\"future_setting\":true,\"token\":\"secret-value\"},\"compare\":{\"games\":32,\"room_key\":\"abc\"},\"secret_top\":\"topsecret\"}";
+        let raw = "{\"version\":1,\"tune\":{\"future_setting\":true,\"token\":\"secret-value\"},\"compare\":{\"games\":32,\"room_key\":\"abc\"},\"secret_top\":\"topsecret\"}";
         fs::write(&path, raw).unwrap();
         let loaded = load_config_from(&path).unwrap();
-        assert_eq!(loaded.config.tune.anchors, 3);
         assert_eq!(loaded.config.compare.games, 32);
-        assert_eq!(
-            loaded.config.tune.matches_per_anchor,
-            DEFAULT_MATCHES_PER_ANCHOR
-        );
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("unknown"), "{warning}");
         assert!(warning.contains("future_setting"), "{warning}");
@@ -1247,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn version_two_preferences_migrate_adaptive_fields_without_changing_saved_behavior() {
+    fn version_two_preferences_migrate_and_drop_removed_tune_fields() {
         let (_dir, path) = temp_path();
         let legacy = r#"{
             "version": 2,
@@ -1255,6 +1205,7 @@ mod tests {
                 "threads": null,
                 "anchors": 5,
                 "matches_per_anchor": 8,
+                "max_matches_per_anchor": 16,
                 "promote_cap": 1,
                 "center": "zero",
                 "anchor": "zero",
@@ -1267,11 +1218,8 @@ mod tests {
         let loaded = load_config_from(&path).unwrap();
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("version 2"), "{warning}");
-        assert!(warning.contains("version 3"), "{warning}");
+        assert!(warning.contains("version 4"), "{warning}");
         assert!(!loaded.config.tune.adaptive);
-        assert_eq!(loaded.config.tune.max_matches_per_anchor, 8);
-        assert_eq!(loaded.config.tune.matches_per_anchor, 8);
-        assert_eq!(loaded.config.tune.anchors, 5);
         assert_eq!(loaded.config.tune.promote_cap, Some(1));
         assert!(loaded.config.validate().is_ok());
         assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
@@ -1282,46 +1230,42 @@ mod tests {
         let migrated = load_config_from(&path).unwrap().config;
         assert_eq!(migrated.version, CONFIG_VERSION);
         assert!(!migrated.tune.adaptive);
-        assert_eq!(migrated.tune.max_matches_per_anchor, 8);
+        let saved = serde_json::to_value(&migrated).unwrap();
+        for key in ["anchors", "matches_per_anchor", "max_matches_per_anchor"] {
+            assert!(saved["tune"].get(key).is_none(), "{key} persisted");
+        }
     }
 
     #[test]
-    fn tune_adaptive_validation_rejects_impossible_schedules() {
-        let prefs = TunePrefs {
-            matches_per_anchor: 1,
-            ..TunePrefs::default()
-        };
-        assert!(prefs
-            .validate()
-            .unwrap_err()
-            .iter()
-            .any(|error| error.starts_with("matches_per_anchor:")));
-        let mut prefs = TunePrefs {
-            adaptive: true,
-            matches_per_anchor: 8,
-            max_matches_per_anchor: 4,
-            ..TunePrefs::default()
-        };
-        assert!(prefs
-            .validate()
-            .unwrap_err()
-            .iter()
-            .any(|error| error.starts_with("max_matches_per_anchor:")));
-        prefs.adaptive = false;
-        assert!(prefs.validate().is_ok());
-        prefs.max_matches_per_anchor = 0;
-        assert!(prefs
-            .validate()
-            .unwrap_err()
-            .iter()
-            .any(|error| error.starts_with("max_matches_per_anchor:")));
-        let fixed = TunePrefs {
-            adaptive: false,
-            matches_per_anchor: 1,
-            max_matches_per_anchor: 4,
-            ..TunePrefs::default()
-        };
-        assert!(fixed.validate().is_ok());
+    fn version_three_preferences_drop_removed_tune_fields() {
+        let (_dir, path) = temp_path();
+        let legacy = r#"{
+            "version": 3,
+            "tune": {
+                "anchors": 5,
+                "matches_per_anchor": 8,
+                "adaptive": true,
+                "max_matches_per_anchor": 16,
+                "promote_cap": 1
+            }
+        }"#;
+        fs::write(&path, legacy).unwrap();
+        let loaded = load_config_from(&path).unwrap();
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("version 3"), "{warning}");
+        assert!(warning.contains("version 4"), "{warning}");
+        assert!(loaded.config.tune.adaptive);
+        let saved = serde_json::to_value(&loaded.config).unwrap();
+        for key in ["anchors", "matches_per_anchor", "max_matches_per_anchor"] {
+            assert!(saved["tune"].get(key).is_none(), "{key} persisted");
+        }
+        save_config_to(&path, &loaded.config).unwrap();
+        let reloaded = load_config_from(&path).unwrap();
+        assert!(reloaded.warning.is_none(), "{:?}", reloaded.warning);
+    }
+
+    #[test]
+    fn score_formula_validation_rejects_unknown_terms() {
         let invalid = TunePrefs {
             score_formula: "winrate + nope".to_string(),
             ..TunePrefs::default()
@@ -1338,7 +1282,7 @@ mod tests {
     #[test]
     fn board_preferences_load_defaults_and_reject_invalid_rates() {
         let (_dir, path) = temp_path();
-        fs::write(&path, "{\"version\":3,\"tune\":{\"anchors\":3}}").unwrap();
+        fs::write(&path, "{\"version\":4}").unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(
@@ -1348,7 +1292,7 @@ mod tests {
         assert_eq!(loaded.config.board, BoardPrefs::default());
         fs::write(
             &path,
-            "{\"version\":3,\"board\":{\"visible\":false,\"sync\":true,\"rate\":12.3}}",
+            "{\"version\":4,\"board\":{\"visible\":false,\"sync\":true,\"rate\":12.3}}",
         )
         .unwrap();
         let loaded = load_config_from(&path).unwrap();
@@ -1363,7 +1307,7 @@ mod tests {
         );
         fs::write(
             &path,
-            "{\"version\":3,\"board\":{\"visible\":true,\"sync\":false,\"rate\":30.05,\"extra\":1}}",
+            "{\"version\":4,\"board\":{\"visible\":true,\"sync\":false,\"rate\":30.05,\"extra\":1}}",
         )
         .unwrap();
         let loaded = load_config_from(&path).unwrap();
@@ -1386,14 +1330,14 @@ mod tests {
     #[test]
     fn engine_preferences_load_from_top_level_and_are_validated() {
         let (_dir, path) = temp_path();
-        let legacy = "{\"version\":3,\"tune\":{\"anchors\":3}}";
+        let legacy = "{\"version\":4}";
         fs::write(&path, legacy).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
         assert_eq!(loaded.config.engines_dir, DEFAULT_ENGINES_DIR);
         assert!(loaded.config.engine.is_empty());
         let selected =
-            "{\"version\":3,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
+            "{\"version\":4,\"engines_dir\":\"engines/stable\",\"engine\":\"haipa_engine_b\"}";
         fs::write(&path, selected).unwrap();
         let loaded = load_config_from(&path).unwrap();
         assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
@@ -1413,14 +1357,14 @@ mod tests {
     #[test]
     fn invalid_ranges_warn_on_load_and_are_rejected_on_save() {
         let (_dir, path) = temp_path();
-        let raw = "{\"version\":1,\"tune\":{\"anchors\":0},\"connect\":{\"address\":\"bad\"}}";
+        let raw = "{\"version\":4,\"tune\":{\"promote_cap\":0},\"connect\":{\"address\":\"bad\"}}";
         fs::write(&path, raw).unwrap();
         let loaded = load_config_from(&path).unwrap();
-        assert_eq!(loaded.config.tune.anchors, 0);
+        assert_eq!(loaded.config.tune.promote_cap, Some(0));
         assert!(!loaded.save_blocked);
         let warning = loaded.warning.unwrap();
         assert!(warning.contains("need attention"), "{warning}");
-        assert!(warning.contains("tune.anchors"), "{warning}");
+        assert!(warning.contains("tune.promote_cap"), "{warning}");
         assert!(warning.contains("connect.address"), "{warning}");
         assert_eq!(fs::read_to_string(&path).unwrap(), raw);
         let before = fs::read(&path).unwrap();
@@ -1446,8 +1390,7 @@ mod tests {
         assert!(parse_f64("position_start", "NaN").is_err());
         assert!(parse_f64("position_start", "nope").is_err());
         let mut config = TuiConfig::default();
-        config.tune.anchors = 0;
-        config.tune.matches_per_anchor = 0;
+        config.tune.promote_cap = Some(0);
         config.tune.position_start = f64::NAN;
         config.tune.state.clear();
         config.shared.serve = true;
@@ -1459,8 +1402,7 @@ mod tests {
         config.connect.reserve = Some(0);
         let errors = config.validate().unwrap_err();
         for expected in [
-            "tune.anchors",
-            "tune.matches_per_anchor",
+            "tune.promote_cap",
             "tune.position_start",
             "tune.state",
             "shared.listen",

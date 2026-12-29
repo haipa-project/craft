@@ -29,7 +29,6 @@ type ConfigMutation = Box<dyn Fn(&mut TunerConfig)>;
 
 const DIM: usize = 3;
 const POP: usize = 4;
-const LIMIT: usize = 2;
 const MPA: usize = 1;
 const CAP: usize = 0;
 const SIGMA: f64 = 0.3;
@@ -76,10 +75,9 @@ fn sample_state() -> TunerState {
         method: METHOD_CMAES.to_string(),
         platform: Platform::Toj,
         population: POP,
-        anchors: LIMIT,
+        anchors: POP,
         matches_per_anchor: MPA,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -113,10 +111,7 @@ fn sample_expected<'a>(center: &'a [f64], options: &'a MatchOptions) -> Expected
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
         population: POP,
-        anchors: LIMIT,
-        matches_per_anchor: MPA,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         center,
@@ -193,36 +188,31 @@ fn training_rng_and_seed_pairs_are_deterministic() {
 #[test]
 fn generation_anchors_uses_actual_capped_growth() {
     let cases = [
-        (1, 8, 16, 0, 1),
-        (2, 8, 16, 0, 8),
-        (5, 8, 16, 0, 8),
-        (1, 1, 16, 0, 1),
-        (2, 1, 16, 0, 1),
-        (2, 64, 16, 0, 17),
-        (3, 64, 16, 0, 33),
-        (4, 64, 16, 0, 49),
-        (5, 64, 16, 0, 64),
-        (6, 64, 16, 0, 64),
-        (2, 32, 16, 0, 17),
-        (3, 32, 16, 0, 32),
-        (0, 8, 16, 0, 0),
-        (1, 8, 16, 2, 1),
-        (2, 8, 16, 2, 3),
-        (3, 8, 16, 2, 5),
-        (4, 8, 16, 2, 7),
-        (5, 8, 16, 2, 8),
-        (6, 8, 16, 2, 8),
-        (2, 64, 16, 1, 2),
-        (3, 64, 16, 1, 3),
-        (31, 64, 16, 1, 31),
-        (32, 64, 16, 1, 32),
-        (33, 64, 16, 1, 33),
+        (1, 16, 0, 1),
+        (2, 16, 0, 16),
+        (5, 16, 0, 16),
+        (1, 1, 0, 1),
+        (2, 1, 0, 1),
+        (0, 8, 0, 0),
+        (1, 8, 2, 1),
+        (2, 8, 2, 3),
+        (3, 8, 2, 5),
+        (4, 8, 2, 7),
+        (5, 8, 2, 8),
+        (6, 8, 2, 8),
+        (2, 64, 1, 2),
+        (3, 64, 1, 3),
+        (31, 64, 1, 31),
+        (32, 64, 1, 32),
+        (33, 64, 1, 33),
+        (64, 64, 1, 64),
+        (65, 64, 1, 64),
     ];
-    for (generation, limit, population, promote_cap, want) in cases {
+    for (generation, population, promote_cap, want) in cases {
         assert_eq!(
-            generation_anchors(generation, limit, population, promote_cap),
+            generation_anchors(generation, population, promote_cap),
             want,
-            "generation {generation} limit {limit} population {population} cap {promote_cap}"
+            "generation {generation} population {population} cap {promote_cap}"
         );
     }
 }
@@ -230,55 +220,55 @@ fn generation_anchors_uses_actual_capped_growth() {
 #[test]
 fn evaluations_uses_actual_anchor_counts() {
     let cases = [
-        (0, 16, 8, 8, 0, 0),
-        (1, 16, 8, 8, 0, 128),
-        (3, 16, 8, 8, 0, 2176),
-        (2, 4, 1, 2, 0, 16),
-        (4, 2, 64, 1, 0, 32),
-        (3, 16, 64, 1, 2, 144),
-        (2, 19, 3, 1, 1, 57),
-        (3, 20, 8, 8, 2, 1440),
-        (4, 16, 3, 1, 1, 16 * (1 + 2 + 3 + 3)),
+        (0, 16, 0, 0),
+        (1, 16, 0, 16),
+        (3, 16, 0, 528),
+        (2, 4, 0, 20),
+        (4, 2, 0, 14),
+        (3, 64, 1, 384),
+        (2, 19, 1, 57),
+        (3, 8, 0, 136),
+        (4, 3, 1, 27),
     ];
-    for (generations, population, limit, mpa, cap, want) in cases {
+    for (generations, population, cap, want) in cases {
         assert_eq!(
-            evaluations(generations, population, limit, mpa, cap),
+            evaluations(generations, population, cap),
             want,
-            "{generations} generations of {population} x {limit} x {mpa} cap {cap}"
+            "{generations} generations of {population} cap {cap}"
         );
     }
 }
 
 #[test]
-fn adaptive_reevaluation_doubles_until_max_and_stays_when_reliable() {
-    assert_eq!(next_matches_per_anchor(2, 8, Some(0.9)), 2);
-    assert_eq!(next_matches_per_anchor(2, 8, Some(0.5)), 2);
-    assert_eq!(next_matches_per_anchor(2, 8, Some(0.49)), 4);
-    assert_eq!(next_matches_per_anchor(2, 8, None), 4);
-    assert_eq!(next_matches_per_anchor(4, 8, Some(f64::NAN)), 8);
-    assert_eq!(next_matches_per_anchor(4, 8, Some(f64::INFINITY)), 8);
-    assert_eq!(next_matches_per_anchor(6, 8, Some(0.0)), 8);
-    assert_eq!(next_matches_per_anchor(8, 8, Some(-1.0)), 8);
-    assert_eq!(next_matches_per_anchor(8, 8, Some(0.9)), 8);
+fn adaptive_reevaluation_doubles_and_stays_when_reliable() {
+    assert_eq!(next_matches_per_anchor(2, Some(0.9)), 2);
+    assert_eq!(next_matches_per_anchor(2, Some(0.5)), 2);
+    assert_eq!(next_matches_per_anchor(2, Some(0.49)), 4);
+    assert_eq!(next_matches_per_anchor(2, None), 4);
+    assert_eq!(next_matches_per_anchor(4, Some(f64::NAN)), 8);
+    assert_eq!(next_matches_per_anchor(4, Some(f64::INFINITY)), 8);
+    assert_eq!(next_matches_per_anchor(6, Some(0.0)), 12);
+    assert_eq!(next_matches_per_anchor(8, Some(-1.0)), 16);
+    assert_eq!(next_matches_per_anchor(8, Some(0.9)), 8);
 }
 
 #[test]
 fn history_match_total_matches_generation_anchor_growth() {
-    assert_eq!(history_match_total(&[], 4, 2, 0), Some(0));
+    assert_eq!(history_match_total(&[], 4, 0), Some(0));
     assert_eq!(
-        history_match_total(&[1], 4, 2, 0),
-        Some(4 * generation_anchors(1, 2, 4, 0))
+        history_match_total(&[1], 4, 0),
+        Some(4 * generation_anchors(1, 4, 0))
     );
     assert_eq!(
-        history_match_total(&[2, 4, 2], 4, 2, 0),
+        history_match_total(&[2, 4, 2], 4, 0),
         Some(
-            4 * generation_anchors(1, 2, 4, 0) * 2
-                + 4 * generation_anchors(2, 2, 4, 0) * 4
-                + 4 * generation_anchors(3, 2, 4, 0) * 2
+            4 * generation_anchors(1, 4, 0) * 2
+                + 4 * generation_anchors(2, 4, 0) * 4
+                + 4 * generation_anchors(3, 4, 0) * 2
         )
     );
-    assert_eq!(history_match_total(&[1, 1], 2, 3, 1), Some(2 + 4));
-    assert_eq!(history_match_total(&[usize::MAX], 2, 2, 0), None);
+    assert_eq!(history_match_total(&[1, 1], 2, 1), Some(2 + 4));
+    assert_eq!(history_match_total(&[usize::MAX], 2, 0), None);
 }
 
 #[test]
@@ -873,10 +863,7 @@ fn pending_state_validates_and_round_trips_bytes() {
         state_path: PathBuf::from("state.json"),
         platform: parsed.platform,
         population: parsed.population,
-        anchors: parsed.anchors,
-        matches_per_anchor: parsed.matches_per_anchor,
         adaptive: parsed.adaptive,
-        max_matches_per_anchor: parsed.max_matches_per_anchor,
         generation_matches_per_anchor: pending.matches_per_anchor,
         promote_cap: parsed.promote_cap,
         position_start: parsed.position_start,
@@ -890,13 +877,7 @@ fn pending_state_validates_and_round_trips_bytes() {
         offset: parsed.run.offset.clone(),
         pool: pending.anchors.clone(),
         generation: pending.generation,
-        base_evaluations: evaluations(
-            parsed.run.generation,
-            parsed.population,
-            parsed.anchors,
-            parsed.matches_per_anchor,
-            parsed.promote_cap,
-        ),
+        base_evaluations: evaluations(parsed.run.generation, parsed.population, parsed.promote_cap),
         points: pending.points.clone(),
         seeds: pending.seeds.clone(),
         history: parsed.run.matches_per_anchor_history.clone(),
@@ -1161,16 +1142,25 @@ fn completed_state_validates_evaluations_and_pool() {
             score: 0.4,
             app: 0.1,
         },
+        Anchor {
+            theta: vec![1.6, 2.0, 3.0],
+            score: 0.3,
+            app: 0.1,
+        },
+        Anchor {
+            theta: vec![1.7, 2.0, 3.0],
+            score: 0.2,
+            app: 0.1,
+        },
     ];
     let mut state = TunerState {
         version: STATE_VERSION,
         method: METHOD_CMAES.to_string(),
         platform: Platform::Toj,
         population: POP,
-        anchors: LIMIT,
+        anchors: POP,
         matches_per_anchor: MPA,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: CAP,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -1178,7 +1168,7 @@ fn completed_state_validates_evaluations_and_pool() {
         center: center.clone(),
         anchor: center.clone(),
         scales,
-        evaluations: evaluations(1, POP, LIMIT, MPA, CAP),
+        evaluations: evaluations(1, POP, CAP),
         training_rng: rng,
         run: RunState {
             optimizer: optimizer.save_state(),
@@ -1228,7 +1218,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
             app: 0.2,
         },
     ];
-    let anchors_per_generation = generation_anchors(2, 8, POP, 1);
+    let anchors_per_generation = generation_anchors(2, POP, 1);
     assert_eq!(anchors_per_generation, 2);
     let seeds = make_seed_pairs(&mut rng, anchors_per_generation * MPA);
     let mut outcomes = vec![Outcome::default(); POP * anchors_per_generation * MPA];
@@ -1246,10 +1236,9 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         method: METHOD_CMAES.to_string(),
         platform: Platform::Toj,
         population: POP,
-        anchors: 8,
+        anchors: POP,
         matches_per_anchor: MPA,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: SIGMA,
         match_options: MatchOptions::default(),
@@ -1257,7 +1246,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         center: center.clone(),
         anchor: center.clone(),
         scales: default_scales(&center, &center),
-        evaluations: evaluations(1, POP, 8, MPA, 1) + 1,
+        evaluations: evaluations(1, POP, 1) + 1,
         training_rng: rng,
         run: RunState {
             optimizer: optimizer.save_state(),
@@ -1281,10 +1270,7 @@ fn state_validation_uses_capped_pending_anchor_counts() {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
         population: POP,
-        anchors: 8,
-        matches_per_anchor: MPA,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: SIGMA,
         center: &center,
@@ -1309,10 +1295,7 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
         platform: Platform::Toj,
         variant: crate::cmaes::Variant::Full,
         population: POP,
-        anchors: LIMIT,
-        matches_per_anchor: 2,
         adaptive: true,
-        max_matches_per_anchor: 8,
         promote_cap: CAP,
         position_start: SIGMA,
         center: &center,
@@ -1322,38 +1305,18 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
         generations: Some(3),
     };
     let mut state = sample_state();
-    state.matches_per_anchor = 2;
     state.adaptive = true;
-    state.max_matches_per_anchor = 8;
-    state.run.next_matches_per_anchor = 2;
-    state.run.matches_per_anchor_history = Vec::new();
-    let pending = state.run.pending.as_mut().unwrap();
-    pending.matches_per_anchor = 2;
-    let mut rng = make_training_rng(7);
-    pending.seeds = make_seed_pairs(&mut rng, 2);
-    pending.outcomes = vec![Outcome::default(); POP * 2];
-    state.evaluations = 0;
     assert_eq!(validate_state(&state, &expected).unwrap(), 0);
 
     let failures: Vec<(&str, StateMutation)> = vec![
-        (
-            "adaptive flag",
-            Box::new(|state| {
-                state.adaptive = false;
-                state.max_matches_per_anchor = 0;
-            }),
-        ),
-        (
-            "max matches per anchor",
-            Box::new(|state| state.max_matches_per_anchor = 16),
-        ),
+        ("adaptive flag", Box::new(|state| state.adaptive = false)),
         (
             "next matches per anchor jump",
-            Box::new(|state| state.run.next_matches_per_anchor = 4),
+            Box::new(|state| state.run.next_matches_per_anchor = 2),
         ),
         (
             "pending matches per anchor mismatch",
-            Box::new(|state| state.run.pending.as_mut().unwrap().matches_per_anchor = 4),
+            Box::new(|state| state.run.pending.as_mut().unwrap().matches_per_anchor = 2),
         ),
         (
             "pending seeds for adaptive matches",
@@ -1369,7 +1332,7 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
         ),
         (
             "history length",
-            Box::new(|state| state.run.matches_per_anchor_history = vec![2]),
+            Box::new(|state| state.run.matches_per_anchor_history = vec![1]),
         ),
     ];
     for (name, mutate) in failures {
@@ -1395,8 +1358,8 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
     completed.run.pending = None;
     completed.run.optimizer = optimizer.save_state();
     completed.run.generation = 1;
-    completed.run.matches_per_anchor_history = vec![2];
-    completed.run.next_matches_per_anchor = 4;
+    completed.run.matches_per_anchor_history = vec![1];
+    completed.run.next_matches_per_anchor = 2;
     let first_anchor = completed.run.anchors[0].clone();
     completed.run.anchors = vec![
         first_anchor,
@@ -1405,14 +1368,24 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
             score: 0.5,
             app: 0.2,
         },
+        Anchor {
+            theta: vec![1.6, 2.0, 3.0],
+            score: 0.4,
+            app: 0.2,
+        },
+        Anchor {
+            theta: vec![1.7, 2.0, 3.0],
+            score: 0.3,
+            app: 0.2,
+        },
     ];
-    completed.evaluations = POP * 2;
+    completed.evaluations = POP;
     assert!(validate_state(&completed, &expected).is_ok());
 
     let completed_failures: Vec<(&str, StateMutation)> = vec![
         (
             "initial history mpa",
-            Box::new(|state| state.run.matches_per_anchor_history = vec![3]),
+            Box::new(|state| state.run.matches_per_anchor_history = vec![2]),
         ),
         (
             "next mpa not doubled",
@@ -1420,7 +1393,7 @@ fn adaptive_state_validation_tracks_history_and_transitions() {
         ),
         (
             "next mpa over-doubled",
-            Box::new(|state| state.run.next_matches_per_anchor = 8),
+            Box::new(|state| state.run.next_matches_per_anchor = 4),
         ),
         (
             "completed evaluations",
@@ -1448,7 +1421,6 @@ fn read_state_migrates_legacy_fixed_states() {
     let mut pending_value = serde_json::to_value(sample_state()).unwrap();
     let object = pending_value.as_object_mut().unwrap();
     object.remove("adaptive");
-    object.remove("max_matches_per_anchor");
     object.remove("score_formula");
     let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
     run.remove("next_matches_per_anchor");
@@ -1483,12 +1455,21 @@ fn read_state_migrates_legacy_fixed_states() {
             score: 0.5,
             app: 0.2,
         },
+        Anchor {
+            theta: vec![1.6, 2.0, 3.0],
+            score: 0.4,
+            app: 0.2,
+        },
+        Anchor {
+            theta: vec![1.7, 2.0, 3.0],
+            score: 0.3,
+            app: 0.2,
+        },
     ];
     completed.evaluations = POP * MPA;
     let mut completed_value = serde_json::to_value(&completed).unwrap();
     let object = completed_value.as_object_mut().unwrap();
     object.remove("adaptive");
-    object.remove("max_matches_per_anchor");
     object.remove("score_formula");
     let run = object.get_mut("run").unwrap().as_object_mut().unwrap();
     run.remove("next_matches_per_anchor");
@@ -1513,15 +1494,12 @@ fn run_rejects_invalid_reserve_before_spawning_engine() {
         variant: crate::cmaes::Variant::Full,
         population: 0,
         adaptive: false,
-        max_matches_per_anchor: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
         score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-        matches_per_anchor: 1,
-        anchors: 1,
         promote_cap: 0,
         position_start: DEFAULT_POSITION_START,
         seed: 1,
@@ -1544,15 +1522,12 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
         variant: crate::cmaes::Variant::Full,
         population: 0,
         adaptive: false,
-        max_matches_per_anchor: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
         score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-        matches_per_anchor: 1,
-        anchors: 1,
         promote_cap: 0,
         position_start: -1.0,
         seed: 1,
@@ -1566,50 +1541,6 @@ fn run_rejects_invalid_position_start_before_spawning_engine() {
     };
     let error = run(config).unwrap_err();
     assert_eq!(error.to_string(), "position start must be positive");
-}
-
-#[test]
-fn run_rejects_invalid_adaptive_configuration_before_spawning_engine() {
-    let base = |adaptive: bool, matches_per_anchor: usize, max: usize| TunerConfig {
-        platform: Platform::Toj,
-        variant: crate::cmaes::Variant::Full,
-        population: 0,
-        adaptive,
-        max_matches_per_anchor: max,
-        engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
-        threads: 1,
-        state_path: PathBuf::from("unused.json"),
-        anchor_output: None,
-        match_options: MatchOptions::default(),
-        score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-        matches_per_anchor,
-        anchors: 1,
-        promote_cap: 0,
-        position_start: DEFAULT_POSITION_START,
-        seed: 1,
-        center: None,
-        anchor: None,
-        generations: Some(1),
-        listen: None,
-        reserve: None,
-        reporter: Arc::new(DiscardReporter),
-        cancel: Arc::new(AtomicBool::new(false)),
-    };
-    let error = run(base(true, 1, 2)).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "adaptive re-evaluation requires matches-per-anchor at least 2"
-    );
-    let error = run(base(false, 2, 4)).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "max-matches-per-anchor requires adaptive re-evaluation"
-    );
-    let error = run(base(true, 4, 2)).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "max-matches-per-anchor must be at least matches-per-anchor"
-    );
 }
 
 #[derive(Default)]
@@ -1702,10 +1633,7 @@ fn engine_expected<'a>(
         platform: Platform::Botris,
         variant: crate::cmaes::Variant::Full,
         population,
-        anchors: 3,
-        matches_per_anchor: 1,
         adaptive: false,
-        max_matches_per_anchor: 0,
         promote_cap: 1,
         position_start: DEFAULT_POSITION_START,
         center: default_theta,
@@ -1735,15 +1663,12 @@ fn engine_tuner_listen_matches_local() {
                 variant: crate::cmaes::Variant::Full,
                 population: 0,
                 adaptive: false,
-                max_matches_per_anchor: 0,
                 engine_binary: engine.clone(),
                 threads: 1,
                 state_path,
                 anchor_output: None,
                 match_options: options.clone(),
                 score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-                matches_per_anchor: 1,
-                anchors: 1,
                 promote_cap: 0,
                 position_start: DEFAULT_POSITION_START,
                 seed: 1,
@@ -1820,15 +1745,12 @@ fn engine_tuner_resume_cancel_and_validation() {
             variant: crate::cmaes::Variant::Full,
             population: 0,
             adaptive: false,
-            max_matches_per_anchor: 0,
             engine_binary: engine.clone(),
             threads: 1,
             state_path,
             anchor_output,
             match_options: options.clone(),
             score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-            matches_per_anchor: 1,
-            anchors: 3,
             promote_cap: 1,
             position_start: DEFAULT_POSITION_START,
             seed: 1,
@@ -1852,7 +1774,7 @@ fn engine_tuner_resume_cancel_and_validation() {
         Some(2),
     ))
     .unwrap();
-    let expected_total = evaluations(2, population, 3, 1, 1);
+    let expected_total = evaluations(2, population, 1);
     assert_eq!(expected_total, 3 * population);
     assert_eq!(baseline.evaluations, expected_total);
     assert_eq!(baseline.generations, 2);
@@ -1870,7 +1792,7 @@ fn engine_tuner_resume_cancel_and_validation() {
     assert!(baseline_state.run.pending.is_none());
     assert_eq!(
         baseline_state.run.anchors.len(),
-        generation_anchors(3, 3, population, 1)
+        generation_anchors(3, population, 1)
     );
     assert_eq!(baseline_state.run.anchors.len(), 3);
     assert_eq!(baseline.anchor, baseline_state.run.anchors[0].theta);
@@ -1938,7 +1860,7 @@ fn engine_tuner_resume_cancel_and_validation() {
         assert_eq!(last.table.as_ref().unwrap().rows.len(), population);
         assert_eq!(
             last.anchors.as_ref().unwrap().rows.len(),
-            generation_anchors(2, 3, population, 1)
+            generation_anchors(2, population, 1)
         );
         let anchor_expected = format!("{population}/{population}");
         assert!(last
@@ -1984,10 +1906,7 @@ fn engine_tuner_resume_cancel_and_validation() {
         .filter(|outcome| outcome.done)
         .count();
     assert_eq!(recorded, 1);
-    assert_eq!(
-        checkpoint.evaluations,
-        evaluations(1, population, 3, 1, 1) + 1
-    );
+    assert_eq!(checkpoint.evaluations, evaluations(1, population, 1) + 1);
     validate_state(
         &checkpoint,
         &engine_expected(&default_theta, &options, population, dim, Some(2)),
@@ -2070,11 +1989,6 @@ fn engine_tuner_resume_cancel_and_validation() {
             "center",
             Box::new(move |config| config.center = Some(vec![0.0; center_len])),
         ),
-        (
-            "matches per anchor",
-            Box::new(|config| config.matches_per_anchor = 2),
-        ),
-        ("anchors", Box::new(|config| config.anchors = 4)),
         ("promote cap", Box::new(|config| config.promote_cap = 0)),
         (
             "position start",
@@ -2116,64 +2030,53 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
     };
     let directory = tempfile::tempdir().unwrap();
     let state_path = directory.path().join("adaptive.json");
-    let make_config = |state_path: PathBuf,
-                       adaptive: bool,
-                       max_matches_per_anchor: usize,
-                       reporter: Arc<dyn Reporter>|
-     -> TunerConfig {
-        TunerConfig {
-            platform: Platform::Botris,
-            variant: crate::cmaes::Variant::Full,
-            population,
-            adaptive,
-            max_matches_per_anchor,
-            engine_binary: engine.clone(),
-            threads: 1,
-            state_path,
-            anchor_output: None,
-            match_options: options.clone(),
-            score_formula: DEFAULT_SCORE_FORMULA.to_string(),
-            matches_per_anchor: 2,
-            anchors: 2,
-            promote_cap: 0,
-            position_start: DEFAULT_POSITION_START,
-            seed: 1,
-            center: None,
-            anchor: None,
-            generations: Some(3),
-            listen: None,
-            reserve: None,
-            reporter,
-            cancel: Arc::new(AtomicBool::new(false)),
-        }
-    };
+    let make_config =
+        |state_path: PathBuf, adaptive: bool, reporter: Arc<dyn Reporter>| -> TunerConfig {
+            TunerConfig {
+                platform: Platform::Botris,
+                variant: crate::cmaes::Variant::Full,
+                population,
+                adaptive,
+                engine_binary: engine.clone(),
+                threads: 1,
+                state_path,
+                anchor_output: None,
+                match_options: options.clone(),
+                score_formula: DEFAULT_SCORE_FORMULA.to_string(),
+                promote_cap: 0,
+                position_start: DEFAULT_POSITION_START,
+                seed: 1,
+                center: None,
+                anchor: None,
+                generations: Some(3),
+                listen: None,
+                reserve: None,
+                reporter,
+                cancel: Arc::new(AtomicBool::new(false)),
+            }
+        };
     let reporter = Arc::new(RecordingReporter::default());
-    let outcome = run(make_config(state_path.clone(), true, 4, reporter.clone())).unwrap();
+    let outcome = run(make_config(state_path.clone(), true, reporter.clone())).unwrap();
     assert_eq!(outcome.generations, 3);
     let state = read_state(&state_path).unwrap();
     assert!(state.adaptive);
-    assert_eq!(state.max_matches_per_anchor, 4);
     assert_eq!(state.run.generation, 3);
     assert_eq!(state.run.matches_per_anchor_history.len(), 3);
-    assert_eq!(state.run.matches_per_anchor_history[0], 2);
+    assert_eq!(state.run.matches_per_anchor_history[0], 1);
     for pair in state.run.matches_per_anchor_history.windows(2) {
-        assert!(pair[1] == pair[0] || pair[1] == (pair[0] * 2).min(4));
+        assert!(pair[1] == pair[0] || pair[1] == pair[0] * 2);
     }
     let last = *state.run.matches_per_anchor_history.last().unwrap();
     let next = state.run.next_matches_per_anchor;
-    assert!(next == last || next == (last * 2).min(4));
-    let total =
-        history_match_total(&state.run.matches_per_anchor_history, population, 2, 0).unwrap();
+    assert!(next == last || next == last * 2);
+    let total = history_match_total(&state.run.matches_per_anchor_history, population, 0).unwrap();
     assert_eq!(state.evaluations, total);
     assert_eq!(outcome.evaluations, total);
     let expected = ExpectedState {
         platform: Platform::Botris,
         variant: crate::cmaes::Variant::Full,
         population,
-        anchors: 2,
-        matches_per_anchor: 2,
         adaptive: true,
-        max_matches_per_anchor: 4,
         promote_cap: 0,
         position_start: DEFAULT_POSITION_START,
         center: &default_theta,
@@ -2197,7 +2100,6 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
     let already = run(make_config(
         state_path.clone(),
         true,
-        4,
         Arc::new(DiscardReporter),
     ))
     .unwrap();
@@ -2208,14 +2110,6 @@ fn engine_tuner_adaptive_reevaluation_records_history_and_resumes() {
     assert!(run(make_config(
         state_path.clone(),
         false,
-        0,
-        Arc::new(DiscardReporter),
-    ))
-    .is_err());
-    assert!(run(make_config(
-        state_path.clone(),
-        true,
-        6,
         Arc::new(DiscardReporter),
     ))
     .is_err());
@@ -2322,14 +2216,11 @@ fn run_rejects_invalid_score_formula_before_spawning_engine() {
         variant: crate::cmaes::Variant::Full,
         population: 0,
         adaptive: false,
-        max_matches_per_anchor: 0,
         engine_binary: PathBuf::from("/nonexistent/haipa_engine"),
         threads: 1,
         state_path: PathBuf::from("unused.json"),
         anchor_output: None,
         match_options: MatchOptions::default(),
-        matches_per_anchor: 1,
-        anchors: 1,
         promote_cap: 0,
         position_start: DEFAULT_POSITION_START,
         seed: 1,

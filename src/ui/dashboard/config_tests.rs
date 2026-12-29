@@ -60,10 +60,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.state_path, PathBuf::from("cmaes_state.json"));
     assert!(config.anchor_output.is_none());
     assert_eq!(config.match_options.budget, 100);
-    assert_eq!(config.anchors, 5);
-    assert_eq!(config.matches_per_anchor, 2);
     assert!(config.adaptive);
-    assert_eq!(config.max_matches_per_anchor, 4);
     assert_eq!(config.promote_cap, 1);
     assert_eq!(config.position_start, 0.3);
     assert_eq!(config.seed, 1);
@@ -86,10 +83,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     };
     let tune = TunePrefs {
         threads: Some(4),
-        anchors: 3,
-        matches_per_anchor: 2,
         adaptive: true,
-        max_matches_per_anchor: 4,
         promote_cap: Some(1),
         center: "zero".to_string(),
         anchor: theta_path.to_str().unwrap().to_string(),
@@ -110,10 +104,7 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.platform, Platform::Io);
     assert_eq!(config.threads, 4);
     assert_eq!(config.match_options.budget, 250);
-    assert_eq!(config.anchors, 3);
-    assert_eq!(config.matches_per_anchor, 2);
     assert!(config.adaptive);
-    assert_eq!(config.max_matches_per_anchor, 4);
     assert_eq!(config.promote_cap, 1);
     assert_eq!(config.center, Some(vec![0.0, 0.0]));
     assert_eq!(config.anchor, Some(vec![7.0, 8.0]));
@@ -125,7 +116,6 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     assert_eq!(config.reserve, Some(3));
     let fixed = TunePrefs {
         adaptive: false,
-        max_matches_per_anchor: 9,
         ..TunePrefs::default()
     };
     let config = build_tuner_config(
@@ -138,9 +128,8 @@ fn tuner_compare_and_connect_configs_build_from_prefs() {
     )
     .unwrap();
     assert!(!config.adaptive);
-    assert_eq!(config.max_matches_per_anchor, 0);
     let broken = TunePrefs {
-        anchors: 0,
+        promote_cap: Some(0),
         ..TunePrefs::default()
     };
     assert!(build_tuner_config(
@@ -609,7 +598,7 @@ fn configured_pages_render_compare_and_connect_fields() {
     let text = buffer_text(&buffer);
     assert!(text.contains("Tune settings"), "{text}");
     assert!(text.contains("Threads"), "{text}");
-    assert!(text.contains("Matches per anchor"), "{text}");
+    assert!(text.contains("Promote cap"), "{text}");
     assert!(text.contains("[1 Tune]"), "{text}");
     app.switch_page(Page::Connect);
     app.focus = 0;

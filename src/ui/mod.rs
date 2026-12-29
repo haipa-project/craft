@@ -15,9 +15,9 @@ pub use config::{
     parse_optional_usize, parse_seeds, resolve_config_dir, save_config, save_config_to,
     validate_host_port, BoardPrefs, ComparePrefs, ConnectPrefs, LoadedConfig, Page, SharedPrefs,
     TuiConfig, TunePrefs, BOARD_FIELD_IDS, COMPARE_FIELD_IDS, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
-    CONFIG_VERSION, CONNECT_FIELD_IDS, DEFAULT_ANCHORS, DEFAULT_COMPARE_GAMES, DEFAULT_LISTEN,
-    DEFAULT_MATCHES_PER_ANCHOR, DEFAULT_MAX_MATCHES_PER_ANCHOR, DEFAULT_POSITION_START,
-    DEFAULT_PROMOTE_CAP, DEFAULT_STATE_FILE, SHARED_FIELD_IDS, TUNE_FIELD_IDS,
+    CONFIG_VERSION, CONNECT_FIELD_IDS, DEFAULT_COMPARE_GAMES, DEFAULT_LISTEN,
+    DEFAULT_POSITION_START, DEFAULT_PROMOTE_CAP, DEFAULT_STATE_FILE, SHARED_FIELD_IDS,
+    TUNE_FIELD_IDS,
 };
 pub use operation::{
     render_operation, LogRing, OperationPane, OperationState, DEFAULT_LOG_CAPACITY,

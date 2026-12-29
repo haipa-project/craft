@@ -141,13 +141,7 @@ fn field_definitions_match_config_field_ids() {
         field_value(&config, Page::Tune, "threads"),
         default_threads().to_string()
     );
-    assert_eq!(field_value(&config, Page::Tune, "anchors"), "5");
-    assert_eq!(field_value(&config, Page::Tune, "matches_per_anchor"), "2");
     assert_eq!(field_value(&config, Page::Tune, "adaptive"), "Yes");
-    assert_eq!(
-        field_value(&config, Page::Tune, "max_matches_per_anchor"),
-        "4"
-    );
     assert_eq!(field_value(&config, Page::Tune, "promote_cap"), "1");
     assert_eq!(
         field_value(&config, Page::Connect, "workers"),
@@ -392,8 +386,8 @@ fn focus_navigation_wraps_and_keeps_focus_visible() {
     for _ in 0..5 {
         press(&mut app, KeyCode::Up);
     }
-    assert_eq!(app.focus, 11);
-    assert_eq!(app.scroll, 8);
+    assert_eq!(app.focus, 8);
+    assert_eq!(app.scroll, 5);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.focus, 0);
     assert_eq!(app.scroll, 0);
@@ -403,20 +397,20 @@ fn focus_navigation_wraps_and_keeps_focus_visible() {
 fn editing_text_commits_cancels_and_deletes() {
     let mut app = test_dashboard();
     app.switch_page(Page::Tune);
-    app.focus = 1;
+    app.focus = 2;
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.editing.as_ref().unwrap().buffer, "5");
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "1");
     press(&mut app, KeyCode::Backspace);
     press_char(&mut app, '1');
     press_char(&mut app, '6');
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config.tune.anchors, 16);
+    assert_eq!(app.config.tune.promote_cap, Some(16));
     assert!(app.editing.is_none());
     press(&mut app, KeyCode::Enter);
     press_char(&mut app, '9');
     press(&mut app, KeyCode::Esc);
     assert!(app.editing.is_none());
-    assert_eq!(app.config.tune.anchors, 16);
+    assert_eq!(app.config.tune.promote_cap, Some(16));
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Backspace);
     press_char(&mut app, 'x');
@@ -424,10 +418,10 @@ fn editing_text_commits_cancels_and_deletes() {
     assert!(app.editing.is_some());
     let status = app.status.as_ref().unwrap();
     assert_eq!(status.kind, StatusKind::Error);
-    assert!(status.text.contains("Anchors"), "{}", status.text);
+    assert!(status.text.contains("Promote cap"), "{}", status.text);
     press(&mut app, KeyCode::Esc);
     assert!(app.editing.is_none());
-    assert_eq!(app.config.tune.anchors, 16);
+    assert_eq!(app.config.tune.promote_cap, Some(16));
 }
 
 fn clear_edit(app: &mut Dashboard) {
@@ -464,7 +458,7 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
         field_value(&app.config, Page::Tune, "threads"),
         default_threads().to_string()
     );
-    app.focus = 5;
+    app.focus = 2;
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.editing.as_ref().unwrap().buffer, "1");
     clear_edit(&mut app);
@@ -472,7 +466,7 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
     assert!(app.editing.is_none());
     assert_eq!(app.config.tune.promote_cap, None);
     assert!(app.config.tune.validate().is_ok());
-    app.focus = 8;
+    app.focus = 5;
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.editing.as_ref().unwrap().buffer, "0.3");
     for _ in 0..3 {
@@ -496,41 +490,31 @@ fn optional_and_float_fields_parse_and_keep_defaults() {
 }
 
 #[test]
-fn adaptive_toggle_and_max_matches_field_edit_tune_preferences() {
+fn adaptive_toggle_and_promote_cap_edit_tune_preferences() {
     let mut app = test_dashboard();
     app.switch_page(Page::Tune);
-    app.focus = 3;
+    app.focus = 1;
     press(&mut app, KeyCode::Enter);
     assert!(!app.config.tune.adaptive);
     assert_eq!(field_value(&app.config, Page::Tune, "adaptive"), "No");
     press_char(&mut app, ' ');
     assert!(app.config.tune.adaptive);
-    app.focus = 4;
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(app.editing.as_ref().unwrap().buffer, "4");
-    clear_edit(&mut app);
-    press_char(&mut app, '8');
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config.tune.max_matches_per_anchor, 8);
-    assert_eq!(
-        field_value(&app.config, Page::Tune, "max_matches_per_anchor"),
-        "8"
-    );
-    assert!(app.config.tune.validate().is_ok());
     app.focus = 2;
     press(&mut app, KeyCode::Enter);
+    assert_eq!(app.editing.as_ref().unwrap().buffer, "1");
     clear_edit(&mut app);
-    press_char(&mut app, '1');
+    press_char(&mut app, '3');
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config.tune.matches_per_anchor, 1);
-    assert!(app.config.tune.validate().is_err());
+    assert_eq!(app.config.tune.promote_cap, Some(3));
+    assert_eq!(field_value(&app.config, Page::Tune, "promote_cap"), "3");
+    assert!(app.config.tune.validate().is_ok());
 }
 
 #[test]
 fn q_r_and_question_mark_are_text_while_editing() {
     let mut app = test_dashboard();
     app.switch_page(Page::Tune);
-    app.focus = 6;
+    app.focus = 3;
     press(&mut app, KeyCode::Enter);
     assert_eq!(press_char(&mut app, 'q'), SetupAction::None);
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
@@ -609,13 +593,15 @@ fn run_key_validates_the_active_page_before_starting() {
         .contains("Shared settings apply"));
     press_char(&mut app, '1');
     assert_eq!(app.page, Page::Tune);
-    app.config.tune.anchors = 0;
+    app.config.tune.promote_cap = Some(0);
     app.config.shared.reserve = Some(2);
     assert_eq!(press_char(&mut app, 'r'), SetupAction::None);
     let status = app.status.as_ref().unwrap();
     assert!(status.text.contains("cannot start"), "{}", status.text);
     assert!(
-        status.text.contains("Anchors: must be at least 1"),
+        status
+            .text
+            .contains("Promote cap: must be at least 1 when set"),
         "{}",
         status.text
     );
@@ -670,7 +656,7 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
     );
     app.set_status(
         StatusKind::Error,
-        "cannot start: anchors: must be at least 1",
+        "cannot start: promote_cap: must be at least 1 when set",
     );
     let buffer = render_buffer(100, 30, &mut app);
     let text = buffer_text(&buffer);
@@ -689,10 +675,10 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
         "{text}"
     );
     assert!(text.contains("Threads"), "{text}");
-    assert!(text.contains("Matches per anchor"), "{text}");
     assert!(text.contains("Adaptive"), "{text}");
-    assert!(text.contains("Max matches/anchor"), "{text}");
     assert!(text.contains("Promote cap"), "{text}");
+    assert!(!text.contains("Matches per anchor"), "{text}");
+    assert!(!text.contains("Max matches/anchor"), "{text}");
     assert!(text.contains("Center theta"), "{text}");
     assert!(!text.contains("(default)"), "{text}");
     assert!(text.contains("Hint — Worker threads"), "{text}");
@@ -701,7 +687,7 @@ fn render_setup_shows_tabs_warning_status_and_help_footer() {
         "{text}"
     );
     assert!(
-        text.contains("error: cannot start: anchors: must be at least 1"),
+        text.contains("error: cannot start: promote_cap: must be at least 1 when set"),
         "{text}"
     );
     assert!(text.contains("Up/Down move"), "{text}");
@@ -736,20 +722,16 @@ fn form_scrolls_when_more_fields_than_height() {
     assert!(text.contains("fields 1-"), "{text}");
     assert!(text.contains("Threads"), "{text}");
     assert!(!text.contains("Anchor output"), "{text}");
-    for _ in 0..10 {
+    for _ in 0..8 {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(app.focus, 10);
+    assert_eq!(app.focus, 8);
     let buffer = render_buffer(80, 12, &mut app);
     let text = buffer_text(&buffer);
     assert!(text.contains("Anchor output"), "{text}");
-    assert!(text.contains("State file"), "{text}");
-    assert!(text.contains("of 12"), "{text}");
-    press(&mut app, KeyCode::Down);
-    assert_eq!(app.focus, 11);
-    let text = buffer_text(&render_buffer(80, 12, &mut app));
     assert!(text.contains("Score formula"), "{text}");
     assert!(text.contains("winrate + app"), "{text}");
+    assert!(text.contains("of 9"), "{text}");
 }
 
 #[test]
@@ -975,7 +957,7 @@ fn config_helpers_build_match_options_theta_and_seeds() {
 fn score_formula_field_edits_and_validates() {
     let mut app = test_dashboard();
     app.switch_page(Page::Tune);
-    app.focus = 11;
+    app.focus = 8;
     assert_eq!(
         field_value(&app.config, Page::Tune, "score_formula"),
         "winrate + app"

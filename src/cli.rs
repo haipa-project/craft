@@ -83,18 +83,8 @@ struct TuneArgs {
         help = "Disable adaptive re-evaluation"
     )]
     no_adaptive: bool,
-    #[arg(
-        long,
-        value_name = "N",
-        help = "Maximum matches per anchor with adaptive re-evaluation (default 4)"
-    )]
-    max_matches_per_anchor: Option<usize>,
     #[arg(long, help = "Worker threads; 0 or omitted uses cpu_count - 1")]
     threads: Option<usize>,
-    #[arg(long, default_value_t = tuner::DEFAULT_ANCHORS)]
-    anchors: usize,
-    #[arg(long, default_value_t = tuner::DEFAULT_MATCHES_PER_ANCHOR)]
-    matches_per_anchor: usize,
     #[arg(long, default_value_t = tuner::DEFAULT_PROMOTE_CAP)]
     promote_cap: usize,
     #[arg(long, default_value_t = 0.3)]
@@ -305,12 +295,6 @@ fn run_tune(
 ) -> Result<i32> {
     let options = resolve_search_flags(&args.search)?;
     validate_reserve(args.reserve)?;
-    if args.anchors == 0 {
-        bail!("anchors must be at least 1");
-    }
-    if args.matches_per_anchor == 0 {
-        bail!("matches-per-anchor must be at least 1");
-    }
     if args.generations == Some(0) {
         bail!("generations must be at least 1");
     }
@@ -318,21 +302,6 @@ fn run_tune(
         bail!("population must be at least 2");
     }
     let adaptive = args.adaptive || !args.no_adaptive;
-    let requested_max = args.max_matches_per_anchor.filter(|value| *value != 0);
-    let max_matches_per_anchor = if adaptive {
-        requested_max.unwrap_or(tuner::DEFAULT_MAX_MATCHES_PER_ANCHOR)
-    } else {
-        if requested_max.is_some() {
-            bail!("max-matches-per-anchor requires adaptive re-evaluation");
-        }
-        0
-    };
-    if adaptive && args.matches_per_anchor == 1 {
-        bail!("adaptive re-evaluation requires matches-per-anchor at least 2");
-    }
-    if adaptive && max_matches_per_anchor < args.matches_per_anchor {
-        bail!("max-matches-per-anchor must be at least matches-per-anchor");
-    }
     if !args.position_start.is_finite() || args.position_start <= 0.0 {
         bail!("position-start must be a finite number greater than 0");
     }
@@ -351,14 +320,11 @@ fn run_tune(
         variant: args.variant,
         population: args.population,
         adaptive,
-        max_matches_per_anchor,
         engine_binary: engine,
         threads,
         state_path: args.state,
         anchor_output: args.anchor_output,
         match_options: options,
-        matches_per_anchor: args.matches_per_anchor,
-        anchors: args.anchors,
         promote_cap: args.promote_cap,
         position_start: args.position_start,
         seed: 1,

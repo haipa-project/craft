@@ -213,11 +213,10 @@ pub(crate) fn decode(point: &[f64], center: &[f64], scales: &[f64]) -> Result<Ve
 
 pub(crate) fn generation_anchors(
     generation: usize,
-    anchor_limit: usize,
     population: usize,
     promote_cap: usize,
 ) -> usize {
-    if generation == 0 || anchor_limit == 0 {
+    if generation == 0 || population == 0 {
         return 0;
     }
     let admitted = if promote_cap == 0 {
@@ -226,32 +225,27 @@ pub(crate) fn generation_anchors(
         population.min(promote_cap)
     };
     let growth = (generation - 1).saturating_mul(admitted);
-    anchor_limit.min(1usize.saturating_add(growth))
+    population.min(1usize.saturating_add(growth))
 }
 
 pub(crate) const ADAPTIVE_RELIABILITY_LOW: f64 = 0.5;
 
-pub(crate) fn next_matches_per_anchor(
-    current: usize,
-    max_matches_per_anchor: usize,
-    reliability: Option<f64>,
-) -> usize {
+pub(crate) fn next_matches_per_anchor(current: usize, reliability: Option<f64>) -> usize {
     match reliability {
         Some(value) if value.is_finite() && value >= ADAPTIVE_RELIABILITY_LOW => current,
-        _ => current.saturating_mul(2).min(max_matches_per_anchor),
+        _ => current.saturating_mul(2),
     }
 }
 
 pub(crate) fn history_match_total(
     history: &[usize],
     population: usize,
-    anchor_limit: usize,
     promote_cap: usize,
 ) -> Option<usize> {
     let mut total = 0usize;
     for (index, &matches_per_anchor) in history.iter().enumerate() {
         let generation = index + 1;
-        let anchors = generation_anchors(generation, anchor_limit, population, promote_cap);
+        let anchors = generation_anchors(generation, population, promote_cap);
         let count = population
             .checked_mul(anchors)?
             .checked_mul(matches_per_anchor)?;
@@ -260,14 +254,8 @@ pub(crate) fn history_match_total(
     Some(total)
 }
 
-pub(crate) fn evaluations(
-    generations: usize,
-    population: usize,
-    anchor_limit: usize,
-    matches_per_anchor: usize,
-    promote_cap: usize,
-) -> usize {
-    if generations == 0 || anchor_limit == 0 {
+pub(crate) fn evaluations(generations: usize, population: usize, promote_cap: usize) -> usize {
+    if generations == 0 || population == 0 {
         return 0;
     }
     let step = if promote_cap == 0 {
@@ -278,7 +266,7 @@ pub(crate) fn evaluations(
     let saturating_generation = if step == 0 {
         u128::from(generations as u64)
     } else {
-        let limit_minus_one = u128::from((anchor_limit - 1) as u64);
+        let limit_minus_one = u128::from((population - 1) as u64);
         let step_u128 = u128::from(step as u64);
         let generation_u128 = u128::from(generations as u64);
         let saturated_after = limit_minus_one.div_ceil(step_u128);
@@ -286,10 +274,9 @@ pub(crate) fn evaluations(
         let rest = generation_u128 - unsaturated;
         unsaturated
             + step_u128 * unsaturated * unsaturated.saturating_sub(1) / 2
-            + rest * u128::from(anchor_limit as u64)
+            + rest * u128::from(population as u64)
     };
-    let per_generation = u128::from(population as u64) * u128::from(matches_per_anchor as u64);
-    let total = per_generation.saturating_mul(saturating_generation);
+    let total = u128::from(population as u64).saturating_mul(saturating_generation);
     total.min(usize::MAX as u128) as usize
 }
 

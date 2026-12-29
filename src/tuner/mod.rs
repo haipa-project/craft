@@ -37,12 +37,9 @@ use state::{
 };
 
 pub const DEFAULT_SCORE_FORMULA: &str = formula::DEFAULT_SCORE_FORMULA;
-pub const DEFAULT_ANCHORS: usize = 5;
-pub const DEFAULT_MATCHES_PER_ANCHOR: usize = 2;
 pub const DEFAULT_PROMOTE_CAP: usize = 1;
-pub const DEFAULT_MAX_MATCHES_PER_ANCHOR: usize = 4;
 pub const DEFAULT_POSITION_START: f64 = 0.3;
-pub const ADAPTIVE_MAX_FACTOR: usize = 4;
+pub const BASE_MATCHES_PER_ANCHOR: usize = 1;
 pub const STATE_VERSION: u32 = 1;
 pub const METHOD_CMAES: &str = "cmaes";
 
@@ -64,10 +61,7 @@ pub struct TunerConfig {
     pub state_path: PathBuf,
     pub anchor_output: Option<PathBuf>,
     pub match_options: MatchOptions,
-    pub matches_per_anchor: usize,
     pub adaptive: bool,
-    pub max_matches_per_anchor: usize,
-    pub anchors: usize,
     pub promote_cap: usize,
     pub position_start: f64,
     pub seed: u64,
@@ -123,38 +117,8 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
     } else {
         config.threads
     };
-    let anchor_limit = if config.anchors == 0 {
-        DEFAULT_ANCHORS
-    } else {
-        config.anchors
-    };
-    let matches_per_anchor = if config.matches_per_anchor == 0 {
-        DEFAULT_MATCHES_PER_ANCHOR
-    } else {
-        config.matches_per_anchor
-    };
     let adaptive = config.adaptive;
-    let max_matches_per_anchor = if adaptive {
-        if matches_per_anchor < 2 {
-            bail!("adaptive re-evaluation requires matches-per-anchor at least 2");
-        }
-        let max = if config.max_matches_per_anchor == 0 {
-            matches_per_anchor
-                .checked_mul(ADAPTIVE_MAX_FACTOR)
-                .context("max matches per anchor overflowed")?
-        } else {
-            config.max_matches_per_anchor
-        };
-        if max < matches_per_anchor {
-            bail!("max-matches-per-anchor must be at least matches-per-anchor");
-        }
-        max
-    } else {
-        if config.max_matches_per_anchor != 0 {
-            bail!("max-matches-per-anchor requires adaptive re-evaluation");
-        }
-        0
-    };
+    let matches_per_anchor = BASE_MATCHES_PER_ANCHOR;
     let promote_cap = config.promote_cap;
     let sigma0 = if config.position_start == 0.0 {
         DEFAULT_POSITION_START
@@ -208,6 +172,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         }
         config.population
     };
+    let anchor_limit = population;
     let observer =
         crate::progress::featured_board_observer(config.reporter.clone(), BOARD_INTERVAL);
     let mut server: Option<Arc<Server>> = None;
@@ -255,10 +220,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             platform: config.platform,
             variant: config.variant,
             population,
-            anchors: anchor_limit,
-            matches_per_anchor,
             adaptive,
-            max_matches_per_anchor,
             promote_cap,
             position_start: sigma0,
             center: &center,
@@ -303,17 +265,14 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         Some(limit) => limit.to_string(),
     };
     config.reporter.log(&format!(
-        "platform={} parameters={} method=cmaes variant={} population={} anchors={} threads={} generations={} matches_per_anchor={} adaptive={} max_matches_per_anchor={} score_formula={} state={}",
+        "platform={} parameters={} method=cmaes variant={} population={} threads={} generations={} adaptive={} score_formula={} state={}",
         config.platform,
         dim,
         config.variant,
         population,
-        anchor_limit,
         thread_count,
         generations_label,
-        matches_per_anchor,
         adaptive,
-        max_matches_per_anchor,
         formula.source(),
         config.state_path.display()
     ));
@@ -339,13 +298,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         0
     } else {
         match generations {
-            Some(limit) => evaluations(
-                limit,
-                population,
-                anchor_limit,
-                matches_per_anchor,
-                promote_cap,
-            ),
+            Some(limit) => evaluations(limit, population, promote_cap),
             None => 0,
         }
     };
@@ -427,7 +380,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
                 missing.push(index);
             }
         }
-        let base_evaluations = history_match_total(&history, population, anchor_limit, promote_cap)
+        let base_evaluations = history_match_total(&history, population, promote_cap)
             .context("tuner evaluations overflowed")?;
         let missing_targets: Vec<(usize, JobTarget)> = missing
             .iter()
@@ -438,10 +391,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             state_path: config.state_path.clone(),
             platform: config.platform,
             population,
-            anchors: anchor_limit,
-            matches_per_anchor,
             adaptive,
-            max_matches_per_anchor,
             generation_matches_per_anchor: effective_mpa,
             promote_cap,
             position_start: sigma0,
@@ -648,7 +598,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             .tell(&solutions)
             .context("cannot update the optimizer")?;
         history.push(effective_mpa);
-        let evaluations_now = history_match_total(&history, population, anchor_limit, promote_cap)
+        let evaluations_now = history_match_total(&history, population, promote_cap)
             .context("tuner evaluations overflowed")?;
         counters.completed.store(evaluations_now, Ordering::Relaxed);
         counters
@@ -697,7 +647,7 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
         };
         let next_mpa = if adaptive {
             let reliability = candidate_has_split.then_some(candidate_split);
-            next_matches_per_anchor(effective_mpa, max_matches_per_anchor, reliability)
+            next_matches_per_anchor(effective_mpa, reliability)
         } else {
             effective_mpa
         };
@@ -710,7 +660,6 @@ pub fn run(config: TunerConfig) -> Result<TunerOutcome> {
             anchors: anchor_limit,
             matches_per_anchor,
             adaptive,
-            max_matches_per_anchor,
             promote_cap,
             position_start: sigma0,
             match_options: config.match_options.clone(),

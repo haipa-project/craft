@@ -87,21 +87,12 @@ fn tune_help_lists_standard_defaults() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("--anchors <ANCHORS>\n          [default: 5]"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("--matches-per-anchor <MATCHES_PER_ANCHOR>\n          [default: 2]"),
-        "{stdout}"
-    );
-    assert!(
         stdout.contains("--promote-cap <PROMOTE_CAP>\n          [default: 1]"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("Maximum matches per anchor with adaptive re-evaluation (default 4)"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("--anchors"), "{stdout}");
+    assert!(!stdout.contains("--matches-per-anchor"), "{stdout}");
+    assert!(!stdout.contains("--max-matches-per-anchor"), "{stdout}");
     assert!(stdout.contains("--no-adaptive"), "{stdout}");
     assert!(stdout.contains("--score-formula <FORMULA>"), "{stdout}");
     assert!(stdout.contains("winrate + app"), "{stdout}");
@@ -126,61 +117,45 @@ fn tune_rejects_invalid_score_formula_before_starting_engine() {
 }
 
 #[test]
-fn tune_rejects_invalid_adaptive_flags_before_starting_engine() {
-    let cases: Vec<(&[&str], &str)> = vec![
-        (
-            &["--adaptive", "--matches-per-anchor", "1"],
-            "adaptive re-evaluation requires matches-per-anchor at least 2",
-        ),
-        (
-            &["--matches-per-anchor", "1"],
-            "adaptive re-evaluation requires matches-per-anchor at least 2",
-        ),
-        (
-            &["--no-adaptive", "--max-matches-per-anchor", "4"],
-            "max-matches-per-anchor requires adaptive re-evaluation",
-        ),
-        (
-            &[
-                "--adaptive",
-                "--matches-per-anchor",
-                "4",
-                "--max-matches-per-anchor",
-                "2",
-            ],
-            "max-matches-per-anchor must be at least matches-per-anchor",
-        ),
+fn tune_rejects_removed_anchor_and_match_flags() {
+    let cases: Vec<&[&str]> = vec![
+        &["--anchors", "5"],
+        &["--matches-per-anchor", "2"],
+        &["--max-matches-per-anchor", "4"],
     ];
-    for (flags, want) in cases {
+    for flags in cases {
         let mut args = vec!["tune"];
         args.extend_from_slice(flags);
         args.extend_from_slice(&["--engine", "/nonexistent/haipa_engine"]);
         let output = Command::new(binary())
             .args(&args)
             .output()
-            .expect("run tune with invalid adaptive flags");
-        assert_eq!(output.status.code(), Some(1));
+            .expect("run tune with removed flag");
+        assert_eq!(output.status.code(), Some(2));
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains(want), "unexpected stderr: {error}");
+        assert!(
+            error.contains("unexpected argument"),
+            "unexpected stderr: {error}"
+        );
     }
 }
 
 #[test]
-fn tune_rejects_invalid_anchor_count_before_starting_engine() {
+fn tune_rejects_conflicting_adaptive_flags_before_starting_engine() {
     let output = Command::new(binary())
         .args([
             "tune",
-            "--anchors",
-            "0",
+            "--adaptive",
+            "--no-adaptive",
             "--engine",
             "/nonexistent/haipa_engine",
         ])
         .output()
-        .expect("run tune with invalid anchors");
-    assert_eq!(output.status.code(), Some(1));
+        .expect("run tune with conflicting adaptive flags");
+    assert_eq!(output.status.code(), Some(2));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("anchors must be at least 1"),
+        error.contains("cannot be used with"),
         "unexpected stderr: {error}"
     );
 }

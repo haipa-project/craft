@@ -288,28 +288,10 @@ const TUNE_FIELDS: &[FieldDef] = &[
         "Worker threads for local matches. Empty uses CPU count - 1.",
     ),
     field(
-        "anchors",
-        "Anchors",
-        FieldKind::Integer,
-        "Maximum anchors kept in the anchor pool. Generation 1 starts with only the initial anchor.",
-    ),
-    field(
-        "matches_per_anchor",
-        "Matches per anchor",
-        FieldKind::Integer,
-        "Games each candidate plays against each anchor per generation; seats alternate.",
-    ),
-    field(
         "adaptive",
         "Adaptive",
         FieldKind::Toggle,
-        "Increase matches per anchor after a generation when candidate split-half reliability is low, up to Max matches per anchor.",
-    ),
-    field(
-        "max_matches_per_anchor",
-        "Max matches/anchor",
-        FieldKind::Integer,
-        "Upper limit for adaptive re-evaluation matches per anchor. Default 4.",
+        "Double matches per anchor after a generation when candidate split-half reliability is low.",
     ),
     field(
         "promote_cap",
@@ -564,10 +546,7 @@ fn field_value(config: &TuiConfig, page: Page, id: &str) -> String {
             .threads
             .unwrap_or_else(default_threads)
             .to_string(),
-        (Page::Tune, "anchors") => config.tune.anchors.to_string(),
-        (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor.to_string(),
         (Page::Tune, "adaptive") => bool_text(config.tune.adaptive),
-        (Page::Tune, "max_matches_per_anchor") => config.tune.max_matches_per_anchor.to_string(),
         (Page::Tune, "promote_cap") => config.tune.promote_cap.unwrap_or(0).to_string(),
         (Page::Tune, "center") => config.tune.center.clone(),
         (Page::Tune, "anchor") => config.tune.anchor.clone(),
@@ -676,11 +655,7 @@ fn assign_text(
         (Page::Shared, "reserve") => config.shared.reserve = parse_optional_integer(text)?,
         (Page::Shared, "log") => config.shared.log = text.to_string(),
         (Page::Tune, "threads") => config.tune.threads = parse_optional_integer(text)?,
-        (Page::Tune, "anchors") => config.tune.anchors = parse_integer(text)?,
-        (Page::Tune, "matches_per_anchor") => config.tune.matches_per_anchor = parse_integer(text)?,
-        (Page::Tune, "max_matches_per_anchor") => {
-            config.tune.max_matches_per_anchor = parse_integer(text)?
-        }
+
         (Page::Tune, "promote_cap") => {
             let value: Option<usize> = parse_optional_integer(text)?;
             config.tune.promote_cap = value.filter(|value| *value != 0);
@@ -2106,18 +2081,11 @@ fn build_tuner_config(
         variant: crate::cmaes::Variant::Full,
         population: 0,
         adaptive: prefs.adaptive,
-        max_matches_per_anchor: if prefs.adaptive {
-            prefs.max_matches_per_anchor
-        } else {
-            0
-        },
         engine_binary: engine,
         threads: prefs.threads.unwrap_or(0),
         state_path: PathBuf::from(prefs.state.trim()),
         anchor_output,
         match_options,
-        matches_per_anchor: prefs.matches_per_anchor,
-        anchors: prefs.anchors,
         promote_cap: prefs.promote_cap.unwrap_or(0),
         position_start: prefs.position_start,
         seed: 1,
