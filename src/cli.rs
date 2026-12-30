@@ -169,6 +169,12 @@ struct CompareArgs {
     threads: Option<usize>,
     #[arg(
         long,
+        value_name = "PATH",
+        help = "Write the comparison report as JSON to PATH"
+    )]
+    json: Option<PathBuf>,
+    #[arg(
+        long,
         value_name = "ADDR",
         help = "Listen for connect helpers on this address"
     )]
@@ -403,6 +409,7 @@ fn run_compare(
     };
     let engine_first = args.engine_first.unwrap_or_else(|| engine.clone());
     let engine_second = args.engine_second.unwrap_or(engine);
+    let json_path = args.json;
     let engines = EngineBinaries::pair(engine_first, engine_second);
     let handshake = probe_engine(&engines.first)?;
     let first_info = handshake
@@ -446,8 +453,14 @@ fn run_compare(
         move |reporter, cancel| {
             let mut config = config;
             config.reporter = reporter;
-            config.cancel = cancel;
-            crate::compare::run(config)?;
+            config.cancel = Arc::clone(&cancel);
+            let report = crate::compare::run(config)?;
+            if cancel.load(Ordering::SeqCst) {
+                bail!("interrupted");
+            }
+            if let Some(path) = json_path.as_ref() {
+                crate::compare::write_report_json(&report, path)?;
+            }
             Ok(())
         },
     )

@@ -31,7 +31,7 @@ cargo build --release
 mkdir -p engines && cp /path/to/haipa_engine engines/haipa_engine   # drop engine binaries here
 ./target/release/haipa-craft                                        # TUI dashboard
 ./target/release/haipa-craft tune --engine engines/haipa_engine --platform toj
-./target/release/haipa-craft compare defaults defaults 128 1 --engine engines/haipa_engine --budget 200
+./target/release/haipa-craft compare defaults defaults 128 1 --engine engines/haipa_engine --budget 200 --json report.json
 ./target/release/haipa-craft compare defaults defaults 128 1 --engine-first engines/a --engine-second engines/b --budget-first 200 --budget-second 100   # engines/a and engines/b are engine binaries/variants you provide
 ./target/release/haipa-craft connect 127.0.0.1:4321 --workers 8 --engine engines/haipa_engine
 ```
@@ -50,7 +50,7 @@ compare FIRST SECOND [GAMES] [SEEDS] [BUDGET_FIRST] [BUDGET_SECOND]
 
 For CLI operations (`tune`, `compare`, `connect`), `--engine` resolves from the flag, then `HAIPA_ENGINE`, then `haipa_engine` on `PATH`. You can run `export HAIPA_ENGINE=engines/haipa_engine` once and omit `--engine` from CLI commands.
 
-Compare accepts `--engine-first`/`--engine-second` and `--budget-first`/`--budget-second` (plus positional `BUDGET_FIRST`/`BUDGET_SECOND`) for per-player engines and budgets. Connect helpers accept `--engine-second` for two-engine compare hosts.
+Compare accepts `--engine-first`/`--engine-second` and `--budget-first`/`--budget-second` (plus positional `BUDGET_FIRST`/`BUDGET_SECOND`) for per-player engines and budgets. `--json PATH` writes the completed run's report to `PATH` after normal output; the parent directory must already exist, and a failed, cancelled or incomplete run writes no report. Connect helpers accept `--engine-second` for two-engine compare hosts.
 
 ### TUI dashboard
 
@@ -62,7 +62,7 @@ An explicit `--engine` passed when opening the TUI overrides the Shared selector
 
 ### Terminal output and TUI keys
 
-On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command. `tune --variant full|sep|simple` selects the covariance model (default `full`), `--population N` overrides the default population size (default `4 + floor(3 ln d)`), and `--generations N` stops after N generations. Adaptive re-evaluation is on by default (`--no-adaptive` disables it): after a generation whose candidate split-half reliability is below 0.5, the next generation doubles matches per anchor with no upper cap. The anchor pool is capped at the candidate count (population); generation 1 starts with the initial anchor and the pool grows to one anchor per candidate. Each candidate plays each anchor once per generation (one match per candidate-anchor pair), so anchor and candidate match totals stay equal as the pool fills. Tune defaults are promote cap 1 and score formula `winrate + app`. The score formula accepts numbers, terms `winrate` (seat score per match), `app` (raw attack per piece), `apl` (attack per line), `bpp` (b2b clears per piece), and `b2b_break` (b2b breaks per piece), with `+ - * /`, unary signs, and parentheses.
+On a TTY, `tune`, `compare` and `connect` open a live terminal view; pass `--plain` or redirect output for plain logs. Compare appends `metrics pooled:` (per-side pooled app, bpp and b2b_break with counts) and `non-inferiority:` (met, missed or not evaluable, with pooled score and minimum per-seed seat-adjusted z) after its existing output. Tuning runs until interrupted; its state file is written atomically after every match and generation and can be resumed by rerunning the same command. `tune --variant full|sep|simple` selects the covariance model (default `full`), `--population N` overrides the default population size (default `4 + floor(3 ln d)`), and `--generations N` stops after N generations. Adaptive re-evaluation is on by default (`--no-adaptive` disables it): after a generation whose candidate split-half reliability is below 0.5, the next generation doubles matches per anchor with no upper cap. The anchor pool is capped at the candidate count (population); generation 1 starts with the initial anchor and the pool grows to one anchor per candidate. Each candidate plays each anchor once per generation (one match per candidate-anchor pair), so anchor and candidate match totals stay equal as the pool fills. Tune defaults are promote cap 1 and score formula `winrate + app`. The score formula accepts numbers, terms `winrate` (seat score per match), `app` (raw attack per piece), `apl` (attack per line), `bpp` (b2b clears per piece), and `b2b_break` (b2b breaks per piece), with `+ - * /`, unary signs, and parentheses.
 
 Dashboard while browsing:
 

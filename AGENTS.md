@@ -26,7 +26,7 @@ src/progress.rs    Reporter trait, snapshots, metrics/tables, PlainReporter/Disc
 src/game/          MatchOptions/MatchJob/MatchResult, score_result, seat-connection match simulation, local batch runner
 src/cmaes/         active CMA-ES optimizer with JSON state and save/restore
 src/tuner/         CMA-ES anchor-pool tuner, checkpoint/resume, diagnostics, tables, live board observer
-src/compare/       duel + seat self-match comparison, z statistics, verdict/bar, reporter updates
+src/compare/       duel + seat self-match comparison, z statistics, verdict/bar, pooled metrics/floor, JSON report, reporter updates
 src/connect/       haipa-connect v1 host server, helper client, fingerprint, scan
 src/ui/            colored board/match widgets, operation view, setup/running dashboard, operation TUI runner, typed config
 src/cli.rs         clap commands (tune, compare, connect, tui), plain/TUI dispatch, theta resolution
@@ -83,11 +83,11 @@ There is no generation cap; stop with interruption. State is Rust schema version
 
 ### Compare flags
 
-`compare FIRST SECOND [GAMES=128] [SEEDS=comma list] [BUDGET_FIRST] [BUDGET_SECOND]` with `--platform`, `--engine-first/second`, `--budget`, `--budget-first/second`, `--moves`, `--threads`, `--listen`, `--reserve`.
+`compare FIRST SECOND [GAMES=128] [SEEDS=comma list] [BUDGET_FIRST] [BUDGET_SECOND]` with `--platform`, `--engine-first/second`, `--budget`, `--budget-first/second`, `--moves`, `--threads`, `--listen`, `--reserve`, `--json PATH`.
 
-`defaults`, `zero`, or a theta file may be used; each theta resolves against its player's engine defaults. `GAMES` is per seed; seeds are deterministic from each seed value (ChaCha8 seed pairs shared by duel and seat phases). The seat baseline applies the first seat's effective budget and engine to both seats. Connect helpers joining a two-engine host accept `--engine-second PATH`.
+`defaults`, `zero`, or a theta file may be used; each theta resolves against its player's engine defaults. `GAMES` is per seed; seeds are deterministic from each seed value (ChaCha8 seed pairs shared by duel and seat phases). The seat baseline applies the first seat's effective budget and engine to both seats. `--json PATH` writes the completed run's report after normal output; the parent directory must already exist, and failed, cancelled or incomplete runs write none. Connect helpers joining a two-engine host accept `--engine-second PATH`.
 
-Output/log lines use the format: per-seed line, pooled line, attack per piece, verdict (raw z +-2), and the adoption bar (`>=2 seeds`, `>=128 games`, seat-adjusted z >=3 on every seed).
+Output/log lines use the format: per-seed line, pooled line, attack per piece, verdict (raw z +-2), the adoption bar (`>=2 seeds`, `>=128 games`, seat-adjusted z >=3 on every seed), then `metrics pooled:` (per-side app/bpp/b2b_break and counts) and `non-inferiority:` (met, missed or not evaluable, with pooled score and minimum per-seed seat-adjusted z).
 
 ### UI keys
 
@@ -131,7 +131,7 @@ CLI operation view keys: `b` toggles the board, `s` toggles forced synchronizati
 - `rules::` pins mt19937_64 vs reference vectors, bag shuffles, attack/combo/b2b/perfect-clear tables, b2b clear/break event tracking, garbage queues/delays/rise order, TOJ packet cancellation, botris multiplier/quirks, IO season-2 surge and zero-amount garbage.
 - `protocol::`, `engine::` and connect tests pin JSON field names (`budget`), envelope and version validation, handshake metadata, configure/move behavior, move-before-configure rejection, configured seat use across a match, and golden match parity results (toj/botris/io 8 moves, 20 budget, 6-piece lookahead, seeds 3/7).
 - `cmaes::` and `tuner::` pin optimizer updates, exact JSON state roundtrip/next-ask, scoring and custom formula evaluation/table ordering, b2b/apl/bpp metric aggregation, anchor promotion/caps, diagnostics, resume validation (including formula mismatch) and byte-identical unfinished-generation resume (engine-gated).
-- `compare::` pins summaries, seat-adjusted z, seat-baseline option resolution, determinism, seed sensitivity, identical-theta zero seat effect, multi-seed pooling, and listen-vs-local equality (engine-gated).
+- `compare::` pins summaries, seat-adjusted z, seat-baseline option resolution, determinism, seed sensitivity, identical-theta zero seat effect, multi-seed pooling, pooled count/ratio sums, the non-inferiority floor and adoption-bar guards, reporter line ordering, JSON schema/theta identity/undefined z, and listen-vs-local equality (engine-gated).
 - `connect::` pins wire protocol (including b2b result fields), fingerprint stability and format (mixing b2b and b2b_break), remote dispatch equal to local, disconnect requeue, reserve, shadow at-most-once, stop probe, helper retry/cancel, scan math; most integration tests are engine-gated.
 - `ui::` pins colored board rendering (HOLD left/NEXT right, overflow, two players, narrow stacking), operation view and small-terminal layout, table/log panes, dashboard form navigation/editing/config building, score-formula editing and validation labels, page order, per-field hints, engines-directory discovery/selector/CLI override, blocked saves for malformed/future configs, config persistence/migration/warnings, stopping-worker handling, and runner key behavior.
 
