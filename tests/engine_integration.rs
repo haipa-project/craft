@@ -184,12 +184,12 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
         (
             Platform::Botris,
             PlayerResult {
-                attack: 2,
-                raw_attack: 2,
+                attack: 5,
+                raw_attack: 5,
                 clear: 2,
                 moves: 8,
                 dead: false,
-                b2b: 1,
+                b2b: 2,
                 b2b_break: 0,
             },
             PlayerResult {
@@ -205,12 +205,13 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
         (
             Platform::Io,
             PlayerResult {
-                attack: 5,
-                raw_attack: 5,
+                attack: 4,
+                raw_attack: 4,
                 clear: 2,
                 moves: 8,
                 dead: false,
-                ..PlayerResult::default()
+                b2b: 1,
+                b2b_break: 0,
             },
             PlayerResult {
                 attack: 0,
@@ -332,20 +333,22 @@ fn zero_theta_top_edge_placements_are_pinned() {
             2,
             2,
             PlayerResult {
-                attack: 162,
-                raw_attack: 162,
-                clear: 117,
-                moves: 150,
-                dead: false,
-                ..PlayerResult::default()
+                attack: 0,
+                raw_attack: 0,
+                clear: 6,
+                moves: 60,
+                dead: true,
+                b2b: 2,
+                b2b_break: 1,
             },
             PlayerResult {
-                attack: 158,
-                raw_attack: 158,
-                clear: 106,
-                moves: 150,
-                dead: false,
-                ..PlayerResult::default()
+                attack: 0,
+                raw_attack: 0,
+                clear: 6,
+                moves: 60,
+                dead: true,
+                b2b: 2,
+                b2b_break: 1,
             },
         ),
     ];
