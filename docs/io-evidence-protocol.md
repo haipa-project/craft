@@ -10,6 +10,10 @@ This contract covers evidence, not decision-making. The harness change must not 
 
 Acceptance decisions use the JSON, not the log. The log lines are for humans.
 
+## Seat design
+
+Compare seats the first theta in seat 1 in every duel; the candidate is always the first side and there is no seat alternation. For each seed the seat self-match plays the first engine and first theta in both seats with the first-seat budget and is the only seat control. Its games never enter counts, ratios or the pooled win-rate score. The win-rate floor uses the per-seed seat-adjusted z (and the raw pooled win rate); pooled `seat_adjusted_z` is reported but not gated. The pooled win-rate gate is unadjusted for seat. The seat-adjusted z uses the existing statistic's independent-SE approximation; it is not a calibrated p-value, and a pass is a coarse guard, not proof of non-inferiority.
+
 ## Baseline artifacts
 
 | Artifact | Path in haipa-tune | sha256 |
@@ -36,9 +40,9 @@ Append both lines below after all existing output lines, including the verdict a
 
 The status token on the `non-inferiority` line is exactly `met`, `missed` or `not evaluable`. The parenthetical is informational and is not parsed for decisions; JSON is authoritative. Print the line for every compare, including runs that cannot be evaluated. Suggested content: `met (pooled_score=0.5123; min_seed_seat_adjusted_z=+0.45)`, `missed (pooled_score=0.4870; min_seed_seat_adjusted_z=-2.31)`, `not evaluable (games < 128; per_seed_seat_adjusted_z undefined)`. Use 4 decimals for the score and 2 for z.
 
-Classification: `not evaluable` when there are fewer than 2 seeds, fewer than 128 games, or any per-seed seat-adjusted z is undefined; `met` when the floor function is true; otherwise `missed`. Undefined z is never a pass.
+Classification: `not evaluable` when there are fewer than 2 seeds, fewer than 128 games, or any per-seed seat-adjusted z is undefined; `met` when the floor function is true; otherwise `missed`. Undefined z is never a pass. The printed token and JSON `non_inferiority.classification` use this same rule. The `non_inferiority` name is the fixed JSON key for this literal floor; it is a coarse guard, not a calibrated proof of non-inferiority.
 
-The adoption-bar line is unchanged: at least 2 seeds, at least 128 games per seed, and every per-seed seat-adjusted z at least 3.0. Its threshold is not the floor.
+The adoption-bar printed line is unchanged: it is emitted only when the existing output guards hold (pooled duel `se > 0.0`, pooled seat-adjusted z defined, more than one seed and at least 128 games per seed) and reports `met` only when every per-seed seat-adjusted z is defined and at least 3.0. An undefined per-seed z counts as not met; if the line is printed in that case, the legacy code shows it as 0.00. Its threshold is not the floor. The JSON `adoption_bar` applies the same guards and is present on every report; it must never set `met` true when the pooled guards fail or any per-seed z is undefined.
 
 ## Floor rule
 
@@ -55,6 +59,7 @@ met            = seeds_ok && games_ok && pooled_score_ok && min_z is Some && min
 The comparison is full-precision f64; 0.5 and -2.0 are inclusive. An undefined, NaN or infinite z is not defined and cannot pass. The printed token follows the classification above; the JSON object is:
 
 - `non_inferiority.met`: the boolean above.
+- `non_inferiority.classification`: `met`, `missed` or `not evaluable`, exactly the printed token under the rule above; `met` is true if and only if classification is `met`.
 - `seeds_ok`, `games_ok`, `pooled_score_ok`: booleans.
 - `min_seed_seat_adjusted_z`: the minimum when every per-seed z is defined, else `null`.
 - `reasons`: an array of stable codes for each failed condition: `seeds`, `games`, `pooled_score`, `per_seed_seat_adjusted_z`. Empty when met, including when every condition holds at the boundary.
@@ -107,10 +112,12 @@ One object, printed nowhere except the file. The example shows one of the two `p
     "met": false,
     "seeds_ok": true,
     "games_ok": true,
+    "pooled_guards_ok": true,
     "per_seed_seat_adjusted_z": [0.0, 0.0]
   },
   "non_inferiority": {
     "met": true,
+    "classification": "met",
     "seeds_ok": true,
     "games_ok": true,
     "pooled_score_ok": true,
@@ -129,9 +136,14 @@ Field rules:
 - `seat` summaries use the existing seat self-match for that seed (first engine/theta both seats, first-seat budget). They are reported but never enter counts or ratios.
 - A side object's `counts` come only from that seed's duel results for that side: `raw_attack = sum(PlayerResult.raw_attack)`, `b2b_clears = sum(PlayerResult.b2b)`, `b2b_breaks = sum(PlayerResult.b2b_break)`, `pieces = sum(PlayerResult.moves)`. `ratios` are `raw_attack/pieces`, `b2b_clears/pieces`, `b2b_breaks/pieces` for that scope. A zero denominator gives 0.0 (finite), with the counts still present; a side with zero pieces is rejected as evidence.
 - `pooled` duel and seat summaries are the existing pooled summaries. `pooled.first`/`pooled.second` counts are sums of all seeds' duel counts; ratios are sums over sums, not averages of per-seed ratios. `pooled.seat_adjusted_z` is the same formula on the pooled summaries. `pooled.min_seed_seat_adjusted_z` is the minimum of per-seed seat-adjusted z when every seed z is defined, else null.
-- `adoption_bar` uses the existing rule: `seeds_ok = seeds.len() > 1`, `games_ok = games >= 128`, `met = seeds_ok && games_ok` and every per-seed seat-adjusted z is defined and `>= 3.0`. It is JSON-only extra detail; the old printed bar line is unchanged.
+- `adoption_bar` uses the existing rule and the printed line's reachability guards: `seeds_ok = seeds.len() > 1`, `games_ok = games >= 128`, `pooled_guards_ok = pooled.duel.se > 0.0 && pooled.seat_adjusted_z is not null`, and `met = seeds_ok && games_ok && pooled_guards_ok` and every per-seed seat-adjusted z is defined and `>= 3.0`. Per-seed `seat_adjusted_z` entries in this object are `null` when undefined, and `met` is false then. It is JSON-only extra detail; the old printed bar line is unchanged.
 - Non-finite numbers are never serialized. Undefined z values become null. Ratios with zero denominators are 0.0; all other ratio and summary values in a completed run are finite.
 - JSON is written only for a completed run. A failed, cancelled or incomplete compare produces no report. On a write failure the command exits nonzero. A run with a missing JSON, a nonzero exit or an identity mismatch is invalid evidence.
+
+Count precision notes:
+
+- `pieces` / `PlayerResult.moves` increments only after `resolve_turn`; a topout or invalid placement returns before the increment and is not a piece.
+- In Season 2 a perfect clear adds 2 to the battle's B2B counter, but `b2b_clear` is one boolean per turn: it counts as one `b2b_clears` turn, not two.
 
 ## Implementation map
 
@@ -144,13 +156,16 @@ Field rules:
 ## Required tests
 
 1. Pooled ratios are ratios of sums across seeds for both sides; a test with differing per-seed ratios must not average them. Counts pool by integer addition.
-2. Seat games are excluded from counts and ratios for both sides. Structure the test so that changing the seat results leaves `b2b`, `b2b_break`, `raw_attack`, `pieces` and all ratios unchanged.
+2. Seat games are excluded from counts and ratios for both sides. Structure the test so that changing the seat results leaves `b2b_clears`, `b2b_breaks`, `raw_attack`, `pieces` and all ratios unchanged.
 3. Zero `pieces` yields finite 0.0 ratios and keeps the counts.
-4. Floor boundaries: with 2 seeds and 128 games, `pooled_score = 0.5` and `min_z = -2.0` pass; `0.4999` fails; a missing/undefined per-seed z fails; one seed fails; 127 games fails; one z below -2.0 fails. Check the classification tokens as well as `met` and `reasons`.
-5. Adoption-bar threshold is unchanged: meets only with at least 2 seeds, 128 games and every defined z >= 3.0; one z = 2.999 or undefined fails; it is independent of the floor.
-6. JSON: required keys and types; theta arrays are the resolved inputs; each summary's wins/ties/losses cover the games; per-seed z and seat-adjusted z match their formulas; pooled counts are sums; the non-inferiority object matches the floor function; non-finite values cannot occur. Cover an engine-backed compare when `HAIPA_ENGINE` is available (small game count is fine) and a pure-serialization test without an engine.
-7. CLI: `--json` is accepted and writes the report; a missing parent directory or unwritable path exits nonzero after the run. Existing CLI behavior without `--json` is unchanged.
-8. Existing reporter output: the prefix up to the existing lines is unchanged, and the new lines are appended. Existing tests must still pass.
+4. Floor boundaries: with 2 seeds and 128 games, `pooled_score = 0.5` and `min_z = -2.0` pass; `0.4999` fails; a missing/undefined per-seed z fails; one seed fails; 127 games fails; one z below -2.0 fails. Check `met`, `classification` and `reasons` for each.
+5. Adoption-bar threshold is unchanged: meets only with at least 2 seeds, 128 games and every defined per-seed z >= 3.0; one z = 2.999 or undefined fails; it is independent of the floor. Also cover the printed line's reachability guards: `pooled_guards_ok` is false and `met` is false when pooled duel `se == 0` or pooled seat-adjusted z is undefined; undefined per-seed z entries are `null` and `met` is false.
+6. JSON: required keys and types; theta arrays are the resolved inputs; each summary's wins/ties/losses cover the games; per-seed z and seat-adjusted z match their formulas; pooled counts are sums; the non-inferiority object matches the floor function; `classification` matches the printed token and agrees with `met`; the exact key names `b2b_clears` and `b2b_breaks` are present; non-finite values cannot occur. Cover an engine-backed compare when `HAIPA_ENGINE` is available (small game count is fine) and a pure-serialization test without an engine.
+7. Theta identity: `thetas.first`/`thetas.second` round-trip bit-exactly (`f64::to_bits`) for default thetas and for thetas loaded from files; each side is validated against its own engine's theta dim.
+8. Engines and options: `engines.second` equals the effective `engines.first` when `--engine-second` is omitted; `budget_first` and `budget_second` are `null` when not set and equal the passed values when set; effective threads are recorded.
+9. Undefined z: per-seed `duel.z` is `null` when `se == 0`, per-seed `seat_adjusted_z` is `null` when undefined, adoption-bar per-seed z entries are `null`, and `pooled.min_seed_seat_adjusted_z` is `null` when any per-seed z is undefined. A valid JSON is still written; the floor and adoption bar are false.
+10. JSON lifecycle: a completed run writes one report; a failed, cancelled or incomplete run writes none. A write failure (missing parent or unwritable path) exits nonzero after the normal compare output has printed. Existing CLI behavior without `--json` is unchanged.
+11. Existing reporter output: the prefix up to the existing lines is unchanged, and the new `metrics pooled:` and `non-inferiority:` lines are appended after all existing output, including after `verdict:`/`bar:` when those are printed. `metrics pooled:` is printed for one-seed runs too. Existing tests must still pass.
 
 Run from `haipa-tune`:
 
@@ -205,11 +220,14 @@ expected = (report["games"] >= 128 and len(report["seeds"]) >= 2
             and report["pooled"]["duel"]["mean"] >= 0.5
             and all(v is not None and v >= -2.0 for v in z))
 assert report["non_inferiority"]["met"] == expected
+classification = ("not evaluable" if (report["games"] < 128 or len(report["seeds"]) < 2
+                  or any(v is None for v in z)) else ("met" if expected else "missed"))
+assert report["non_inferiority"]["classification"] == classification
 print("identity, ratios, sums and floor OK")
 PY
 ```
 
-Also record in `identity.txt`: date, `haipa-tune` commit, `haipa` commit, `sha256sum` of `target/release/haipa-craft`, the engine binary and the theta files, and the exit code. Compare `report.json` and the log: if they disagree, the JSON is authoritative for decisions and the run must be investigated before it is reused. Never edit a report or log by hand, never overwrite an earlier evidence file (use a new attempt directory), and never copy a report between runs.
+Also record in `identity.txt`: date, `haipa-tune` commit, `haipa` commit, compiler/build tooling (`clang++ --version` and the engine build type/flags; `rustc --version`, `cargo --version` and the haipa-tune build profile), `sha256sum` of `target/release/haipa-craft`, the engine binary and the theta files, and the exit code. Compare `report.json` and the log: if they disagree, the JSON is authoritative for decisions and the run must be investigated before it is reused. Never edit a report or log by hand, never overwrite an earlier evidence file (use a new attempt directory), and never copy a report between runs.
 
 ## Seeds log
 
