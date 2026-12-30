@@ -95,6 +95,8 @@ Engine-gated tests find the engine via `HAIPA_ENGINE`. When it is absent they pr
 
 - [PROTOCOL.md](PROTOCOL.md): authoritative `haipa-engine` v2 and `haipa-connect` v1 wire contracts, versioning policy and fingerprint definition.
 - [AGENTS.md](AGENTS.md): architecture, module boundaries, commands and development rules.
+- [docs/io-evidence-protocol.md](docs/io-evidence-protocol.md): io compare/report evidence contract (pooled metrics, non-inferiority floor, JSON report).
+- [docs/io-evidence-baseline.md](docs/io-evidence-baseline.md): recorded io baseline B0 (identity, exact command, pooled/per-seed results and how to read the output).
 
 ## License
 

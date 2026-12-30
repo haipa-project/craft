@@ -3,6 +3,7 @@
 **Date:** 2026-12-31
 **Status:** implementation contract for haipa-tune's compare/report changes. No implementation is included in this record.
 **Campaign spec:** `haipa: docs/Experiments/2026-12-31-io-decision-spec.md`.
+**Baseline record:** [io-evidence-baseline.md](io-evidence-baseline.md) (B0 identity, exact command, results and reading guide; produced under this contract).
 
 ## Scope
 
