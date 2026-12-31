@@ -109,3 +109,4 @@ Reproducing B0 from `main` means rebuilding `haipa-craft` from the harness commi
 - [io-evidence-protocol.md](io-evidence-protocol.md): the compare/report contract, JSON schema, floor rule and evidence checks that B0 was produced under.
 - `haipa: docs/Experiments/2026-12-31-io-decision-spec.md`: campaign specification (gates, definitions, seed plan, live test).
 - `haipa: docs/Experiments/2026-12-31-io-stage2-baseline.md`: stage-2 record (harness merged, B0 baseline, audit outcome, next step).
+- `haipa: docs/Experiments/2026-12-31-io-stage3-campaign.md`: stage-3 interim record (E1 theta tuning and three E2 levers screened on seeds 1/2; no candidate reached the gates; no acceptance run).
