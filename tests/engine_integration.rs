@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use haipa_craft::engine::{probe_engine, EngineClient};
 use haipa_craft::game::runner::run_batch;
-use haipa_craft::game::{MatchJob, MatchOptions, MatchResult, PlayerResult};
+use haipa_craft::game::{MatchJob, MatchOptions, PlayerResult};
 use haipa_craft::platform::Platform;
 use haipa_craft::protocol::{ConfigureParams, Move, MoveParams, MoveResponse, SeatOptions};
 use haipa_craft::rules::Piece;
@@ -261,12 +261,17 @@ fn mirror_matches_run_and_are_deterministic_on_all_platforms() {
             "{platform} mirror match must be deterministic"
         );
         assert_eq!(
-            first[0],
-            MatchResult {
-                first: expected_first,
-                second: expected_second
-            },
-            "{platform} match result must match the pinned golden result"
+            first[0].first, expected_first,
+            "{platform} first seat must match the pinned golden result"
+        );
+        assert_eq!(
+            first[0].second, expected_second,
+            "{platform} second seat must match the pinned golden result"
+        );
+        assert_eq!(
+            first[0].composition.is_some(),
+            platform == Platform::Io,
+            "{platform} composition presence"
         );
     }
 }
@@ -381,9 +386,17 @@ fn zero_theta_top_edge_placements_are_pinned() {
         )
         .expect("zero theta batch");
         assert_eq!(
-            results[0],
-            MatchResult { first, second },
-            "{platform} zero-theta top-edge placement result changed"
+            results[0].first, first,
+            "{platform} zero-theta first seat changed"
+        );
+        assert_eq!(
+            results[0].second, second,
+            "{platform} zero-theta second seat changed"
+        );
+        assert_eq!(
+            results[0].composition.is_some(),
+            platform == Platform::Io,
+            "{platform} zero-theta composition presence"
         );
     }
 }

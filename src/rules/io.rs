@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::board::{Board, BOARD_HEIGHT, BOARD_WIDTH, CELL_EMPTY, VISIBLE_HEIGHT};
 use crate::rules::piece::{spawn_cells, spawn_x, Piece, Spin};
 use crate::rules::rng::{make_bag as rng_make_bag, uniform_below, Mt19937_64};
-use crate::rules::{GarbageMeter, PlatformRules, TurnOutcome};
+use crate::rules::{B2bEvent, ClearEvent, GarbageMeter, PlatformRules, TurnOutcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Season {
@@ -412,6 +412,17 @@ pub fn resolve_turn(
     let b2b_clear = battle.b2b > was_b2b;
     let b2b_break = clear > 0 && was_b2b > 0 && battle.b2b == 0;
     let cleared_garbage = cleared_garbage_rows(cleared_rows, battle.garbage_height);
+    let garbage_rows = cleared_garbage as usize;
+    let stack_rows = clear - garbage_rows;
+    let b2b = if b2b_clear {
+        B2bEvent::Extend
+    } else if b2b_break {
+        B2bEvent::Break
+    } else if was_b2b > 0 {
+        B2bEvent::Maintain
+    } else {
+        B2bEvent::NoChain
+    };
     battle.garbage_height = (battle.garbage_height - cleared_garbage).max(0);
     let mut outgoing_packets = [0u64; 4];
     let mut outgoing_count = 0usize;
@@ -434,6 +445,14 @@ pub fn resolve_turn(
         dead,
         b2b_clear,
         b2b_break,
+        clear: Some(ClearEvent {
+            lines: clear as u8,
+            spin,
+            garbage_rows: garbage_rows as u8,
+            stack_rows: stack_rows as u8,
+            perfect_clear,
+            b2b,
+        }),
     }
 }
 
@@ -1234,6 +1253,14 @@ mod tests {
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
                 dead: false,
+                clear: Some(ClearEvent {
+                    lines: 0,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 0,
+                    perfect_clear: false,
+                    b2b: B2bEvent::NoChain,
+                }),
                 ..TurnOutcome::default()
             }
         );
@@ -1253,6 +1280,14 @@ mod tests {
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
                 dead: false,
+                clear: Some(ClearEvent {
+                    lines: 1,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 1,
+                    perfect_clear: false,
+                    b2b: B2bEvent::NoChain,
+                }),
                 ..TurnOutcome::default()
             }
         );
@@ -1271,6 +1306,14 @@ mod tests {
                 outgoing_packets: [0; 4],
                 outgoing_count: 0,
                 dead: false,
+                clear: Some(ClearEvent {
+                    lines: 0,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 0,
+                    perfect_clear: false,
+                    b2b: B2bEvent::NoChain,
+                }),
                 ..TurnOutcome::default()
             }
         );
@@ -1323,6 +1366,159 @@ mod tests {
         assert!(outcome.dead);
         assert_eq!(outcome.attack, 0);
         assert!(battle.under_attack.empty());
+    }
+
+    #[test]
+    fn resolve_turn_records_clear_composition() {
+        let mut rng = rng::Mt19937_64::new(42);
+
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, false, &mut rng);
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 4,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 4,
+                perfect_clear: false,
+                b2b: B2bEvent::Extend,
+            })
+        );
+
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 1, 0, Spin::Mini, false, &mut rng);
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 1,
+                spin: Spin::Mini,
+                garbage_rows: 0,
+                stack_rows: 1,
+                perfect_clear: false,
+                b2b: B2bEvent::Extend,
+            })
+        );
+
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 2, 0, Spin::Full, false, &mut rng);
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 2,
+                spin: Spin::Full,
+                garbage_rows: 0,
+                stack_rows: 2,
+                perfect_clear: false,
+                b2b: B2bEvent::Extend,
+            })
+        );
+
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 4, 0, Spin::None, true, &mut rng);
+        assert!(outcome.clear.unwrap().perfect_clear);
+    }
+
+    #[test]
+    fn resolve_turn_separates_garbage_and_stack_rows() {
+        let mut rng = rng::Mt19937_64::new(42);
+
+        let mut battle = IoBattle {
+            garbage_height: 2,
+            ..IoBattle::default()
+        };
+        let mut board = Board::new();
+        let outcome = resolve_turn(
+            &mut battle,
+            &mut board,
+            2,
+            0b11,
+            Spin::None,
+            false,
+            &mut rng,
+        );
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 2,
+                spin: Spin::None,
+                garbage_rows: 2,
+                stack_rows: 0,
+                perfect_clear: false,
+                b2b: B2bEvent::NoChain,
+            })
+        );
+
+        let mut battle = IoBattle {
+            garbage_height: 1,
+            ..IoBattle::default()
+        };
+        let mut board = Board::new();
+        let outcome = resolve_turn(
+            &mut battle,
+            &mut board,
+            2,
+            0b101,
+            Spin::None,
+            false,
+            &mut rng,
+        );
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 2,
+                spin: Spin::None,
+                garbage_rows: 1,
+                stack_rows: 1,
+                perfect_clear: false,
+                b2b: B2bEvent::NoChain,
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_turn_records_b2b_break_and_zero_line_maintain() {
+        let mut rng = rng::Mt19937_64::new(42);
+
+        let mut battle = IoBattle {
+            b2b: 5,
+            ..IoBattle::default()
+        };
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 1, 0, Spin::None, false, &mut rng);
+        assert_eq!(
+            outcome.clear,
+            Some(ClearEvent {
+                lines: 1,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 1,
+                perfect_clear: false,
+                b2b: B2bEvent::Break,
+            })
+        );
+        assert!(outcome.b2b_break);
+        assert_eq!(battle.b2b, 0);
+
+        let mut battle = IoBattle {
+            b2b: 5,
+            ..IoBattle::default()
+        };
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
+        assert_eq!(outcome.clear.unwrap().b2b, B2bEvent::Maintain);
+        assert!(!outcome.b2b_clear);
+        assert!(!outcome.b2b_break);
+        assert_eq!(battle.b2b, 5);
+
+        let mut battle = IoBattle::default();
+        let mut board = Board::new();
+        let outcome = resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
+        assert_eq!(outcome.clear.unwrap().b2b, B2bEvent::NoChain);
     }
 
     #[test]

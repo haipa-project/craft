@@ -12,7 +12,10 @@ use crate::rules::{
 };
 use crate::theta::validate_theta;
 
-use super::{MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat};
+use super::{
+    MatchComposition, MatchError, MatchJob, MatchOptions, MatchResult, PlayerResult, Seat,
+    SideComposition,
+};
 
 pub type SnapshotObserver<'a> = &'a (dyn Fn(MatchSnapshot) + Send + Sync);
 
@@ -82,6 +85,7 @@ struct PlayerRuntime<R: PlatformRules> {
     garbage_rng: Mt19937_64,
     battle: R::Battle,
     stats: PlayerResult,
+    composition: SideComposition,
     raw_released: u64,
     last_clear: usize,
 }
@@ -96,6 +100,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
             garbage_rng: Mt19937_64::new(mixed_seed(seed, 1)),
             battle: R::Battle::default(),
             stats: PlayerResult::default(),
+            composition: SideComposition::default(),
             raw_released: 0,
             last_clear: 0,
         }
@@ -214,10 +219,17 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         self.stats.clear += clear as u64;
         self.stats.b2b += u64::from(outcome.b2b_clear);
         self.stats.b2b_break += u64::from(outcome.b2b_break);
+        self.record_outcome(movement.piece, &outcome);
         if outcome.dead {
             self.stats.dead = true;
         }
         Ok(MoveAttempt::Placed(outcome))
+    }
+
+    fn record_outcome(&mut self, piece: Piece, outcome: &TurnOutcome) {
+        if let Some(event) = outcome.clear {
+            self.composition.record(event, piece);
+        }
     }
 
     fn apply_placement(
@@ -488,9 +500,18 @@ fn play_turns<R: PlatformRules>(
             }
         }
     }
+    let composition = if R::PLATFORM == Platform::Io {
+        Some(Box::new(MatchComposition {
+            first: first.composition,
+            second: second.composition,
+        }))
+    } else {
+        None
+    };
     Ok(MatchResult {
         first: first.stats,
         second: second.stats,
+        composition,
     })
 }
 

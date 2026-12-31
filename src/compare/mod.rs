@@ -16,7 +16,7 @@ use crate::engine::probe_engine;
 use crate::game::runner::{default_threads, run_batch_engines};
 use crate::game::{
     score_result, BatchCallback, BatchUpdate, EngineBinaries, EngineSlot, MatchError, MatchJob,
-    MatchOptions, MatchResult, Observer, Seat,
+    MatchOptions, MatchResult, Observer, Seat, SideComposition,
 };
 use crate::platform::Platform;
 use crate::progress::{pieces_per_second, reporter_log_sink, Metric, Reporter, Snapshot};
@@ -57,6 +57,7 @@ pub struct SeedReport {
     pub b2b: [u64; 2],
     pub b2b_break: [u64; 2],
     pub pieces: [u64; 2],
+    pub composition: Option<[SideComposition; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +77,7 @@ pub struct CompareReport {
     pub b2b: [u64; 2],
     pub b2b_break: [u64; 2],
     pub pieces: [u64; 2],
+    pub composition: Option<[SideComposition; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +363,8 @@ struct JsonRatios {
 struct JsonSide {
     counts: JsonCounts,
     ratios: JsonRatios,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composition: Option<SideComposition>,
 }
 
 #[derive(Serialize)]
@@ -446,7 +450,7 @@ fn json_duel_summary(summary: &Summary, field: &str) -> Result<JsonDuelSummary> 
     })
 }
 
-fn json_side(counts: SideCounts) -> JsonSide {
+fn json_side(counts: SideCounts, composition: Option<&SideComposition>) -> JsonSide {
     let ratios = counts.ratios();
     JsonSide {
         counts: JsonCounts {
@@ -460,6 +464,7 @@ fn json_side(counts: SideCounts) -> JsonSide {
             bpp: ratios.bpp,
             b2b_break: ratios.b2b_break,
         },
+        composition: composition.cloned(),
     }
 }
 
@@ -507,8 +512,20 @@ pub fn report_json(report: &CompareReport) -> Result<String> {
             duel: json_duel_summary(&duel, "per_seed.duel")?,
             seat: json_summary(&seat, "per_seed.seat")?,
             seat_adjusted_z: adjusted,
-            first: json_side(seed_report.counts(0)),
-            second: json_side(seed_report.counts(1)),
+            first: json_side(
+                seed_report.counts(0),
+                seed_report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[0]),
+            ),
+            second: json_side(
+                seed_report.counts(1),
+                seed_report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[1]),
+            ),
         });
     }
     let pooled_adjusted = defined_z(seat_adjusted_z(
@@ -555,8 +572,20 @@ pub fn report_json(report: &CompareReport) -> Result<String> {
             seat: json_summary(&pooled_seat, "pooled.seat")?,
             seat_adjusted_z: pooled_adjusted,
             min_seed_seat_adjusted_z: minimum_defined(&per_seed_z),
-            first: json_side(report.counts(0)),
-            second: json_side(report.counts(1)),
+            first: json_side(
+                report.counts(0),
+                report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[0]),
+            ),
+            second: json_side(
+                report.counts(1),
+                report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[1]),
+            ),
         },
         adoption_bar: JsonAdoptionBar {
             met: adoption_bar.met,
@@ -811,6 +840,73 @@ fn run_phase(
     })
 }
 
+fn validate_side_composition(
+    counts: SideCounts,
+    composition: &SideComposition,
+    label: &str,
+) -> Result<()> {
+    if composition.placements != counts.pieces {
+        bail!(
+            "{label}: composition placements {} != pieces {}",
+            composition.placements,
+            counts.pieces
+        );
+    }
+    if composition.b2b.extend != counts.b2b_clears {
+        bail!(
+            "{label}: composition b2b.extend {} != b2b_clears {}",
+            composition.b2b.extend,
+            counts.b2b_clears
+        );
+    }
+    if composition.b2b.break_events != counts.b2b_breaks {
+        bail!(
+            "{label}: composition b2b.break {} != b2b_breaks {}",
+            composition.b2b.break_events,
+            counts.b2b_breaks
+        );
+    }
+    if composition.clear_events != composition.clear_count_sum() {
+        bail!(
+            "{label}: clear_events {} != sum of clear counts {}",
+            composition.clear_events,
+            composition.clear_count_sum()
+        );
+    }
+    if composition.cleared_lines != composition.clear_line_sum() {
+        bail!(
+            "{label}: cleared_lines {} != sum of clear lines {}",
+            composition.cleared_lines,
+            composition.clear_line_sum()
+        );
+    }
+    if composition.b2b.total() != composition.placements {
+        bail!(
+            "{label}: b2b counts {} != placements {}",
+            composition.b2b.total(),
+            composition.placements
+        );
+    }
+    if composition.clear_events > composition.placements {
+        bail!(
+            "{label}: clear_events {} > placements {}",
+            composition.clear_events,
+            composition.placements
+        );
+    }
+    if composition.zero_line_b2b.total() != composition.zero_line_total() {
+        bail!(
+            "{label}: zero-line b2b counts {} != zero-line placements {}",
+            composition.zero_line_b2b.total(),
+            composition.zero_line_total()
+        );
+    }
+    if composition.zero_line_b2b.extend != 0 || composition.zero_line_b2b.break_events != 0 {
+        bail!("{label}: zero-line placements must not extend or break b2b");
+    }
+    Ok(())
+}
+
 fn build_seed_report(
     seed: u64,
     duel_results: &[MatchResult],
@@ -828,6 +924,7 @@ fn build_seed_report(
         b2b: [0; 2],
         b2b_break: [0; 2],
         pieces: [0; 2],
+        composition: None,
     };
     for game in 0..games {
         let duel = &duel_results[game];
@@ -841,6 +938,20 @@ fn build_seed_report(
         report.b2b_break[1] += duel.second.b2b_break;
         report.pieces[0] += duel.first.moves;
         report.pieces[1] += duel.second.moves;
+        if let Some(duel_composition) = &duel.composition {
+            let composition = report
+                .composition
+                .get_or_insert_with(|| [SideComposition::default(), SideComposition::default()]);
+            composition[0].add(&duel_composition.first);
+            composition[1].add(&duel_composition.second);
+        }
+    }
+    if report.composition.is_some() && duel_results.iter().any(|duel| duel.composition.is_none()) {
+        bail!("duel results mix composition presence");
+    }
+    if let Some(composition) = &report.composition {
+        validate_side_composition(report.counts(0), &composition[0], "seed first")?;
+        validate_side_composition(report.counts(1), &composition[1], "seed second")?;
     }
     Ok(report)
 }
@@ -850,7 +961,7 @@ fn assemble_report(
     seeds: Vec<u64>,
     games: usize,
     per_seed: Vec<SeedReport>,
-) -> CompareReport {
+) -> Result<CompareReport> {
     let mut report = CompareReport {
         platform: meta.platform,
         options: meta.options,
@@ -867,7 +978,9 @@ fn assemble_report(
         b2b: [0; 2],
         b2b_break: [0; 2],
         pieces: [0; 2],
+        composition: None,
     };
+    let mut any_without_composition = false;
     for seed_report in per_seed {
         report.duel.extend_from_slice(&seed_report.duel);
         report.seat.extend_from_slice(&seed_report.seat);
@@ -879,9 +992,53 @@ fn assemble_report(
         report.b2b_break[1] += seed_report.b2b_break[1];
         report.pieces[0] += seed_report.pieces[0];
         report.pieces[1] += seed_report.pieces[1];
+        if let Some(seed_composition) = &seed_report.composition {
+            match &mut report.composition {
+                Some(composition) => {
+                    composition[0].add(&seed_composition[0]);
+                    composition[1].add(&seed_composition[1]);
+                }
+                None => report.composition = Some(seed_composition.clone()),
+            }
+        } else {
+            any_without_composition = true;
+        }
         report.per_seed.push(seed_report);
     }
-    report
+    if report.composition.is_some() && any_without_composition {
+        bail!("per-seed reports mix composition presence");
+    }
+    Ok(report)
+}
+
+fn validate_report_composition(report: &CompareReport) -> Result<()> {
+    if report.platform != Platform::Io {
+        return Ok(());
+    }
+    let Some(composition) = &report.composition else {
+        bail!("io report is missing composition diagnostics");
+    };
+    validate_side_composition(report.counts(0), &composition[0], "pooled first")?;
+    validate_side_composition(report.counts(1), &composition[1], "pooled second")?;
+    for seed_report in &report.per_seed {
+        let Some(composition) = &seed_report.composition else {
+            bail!(
+                "seed {} is missing composition diagnostics",
+                seed_report.seed
+            );
+        };
+        validate_side_composition(
+            seed_report.counts(0),
+            &composition[0],
+            &format!("seed {} first", seed_report.seed),
+        )?;
+        validate_side_composition(
+            seed_report.counts(1),
+            &composition[1],
+            &format!("seed {} second", seed_report.seed),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn run(config: CompareConfig) -> Result<CompareReport> {
@@ -1042,7 +1199,8 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
         second_theta: config.second_theta.clone(),
         threads: local_threads,
     };
-    let report = assemble_report(meta, seeds, config.games, per_seed_reports);
+    let report = assemble_report(meta, seeds, config.games, per_seed_reports)?;
+    validate_report_composition(&report)?;
     let duel_summary = summarize(&report.duel)?;
     let seat_summary = summarize(&report.seat)?;
     config.reporter.log(&format!(
@@ -1211,8 +1369,9 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::PlayerResult;
+    use crate::game::{MatchComposition, PlayerResult};
     use crate::progress::DiscardReporter;
+    use crate::rules::{B2bEvent, ClearEvent, Piece, Spin};
     use crate::theta::{resolve_theta, write_theta};
     use std::path::PathBuf;
 
@@ -1228,7 +1387,11 @@ mod tests {
     }
 
     fn match_result(first: PlayerResult, second: PlayerResult) -> MatchResult {
-        MatchResult { first, second }
+        MatchResult {
+            first,
+            second,
+            composition: None,
+        }
     }
 
     fn player_b2b(
@@ -1273,7 +1436,52 @@ mod tests {
             b2b: [first.b2b_clears, second.b2b_clears],
             b2b_break: [first.b2b_breaks, second.b2b_breaks],
             pieces: [first.pieces, second.pieces],
+            composition: None,
         }
+    }
+
+    fn composition_from_counts(counts: SideCounts) -> SideComposition {
+        let mut composition = SideComposition::default();
+        for _ in 0..counts.b2b_clears {
+            composition.record(
+                ClearEvent {
+                    lines: 4,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 4,
+                    perfect_clear: false,
+                    b2b: B2bEvent::Extend,
+                },
+                Piece::T,
+            );
+        }
+        for _ in 0..counts.b2b_breaks {
+            composition.record(
+                ClearEvent {
+                    lines: 1,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 1,
+                    perfect_clear: false,
+                    b2b: B2bEvent::Break,
+                },
+                Piece::Z,
+            );
+        }
+        for _ in 0..(counts.pieces - counts.b2b_clears - counts.b2b_breaks) {
+            composition.record(
+                ClearEvent {
+                    lines: 0,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 0,
+                    perfect_clear: false,
+                    b2b: B2bEvent::Maintain,
+                },
+                Piece::T,
+            );
+        }
+        composition
     }
 
     fn sample_report() -> CompareReport {
@@ -1292,7 +1500,7 @@ mod tests {
         meta.first_theta = vec![0.0, -0.0, f64::MIN_POSITIVE, 1.0 / 3.0, f64::MAX, -1e-300];
         meta.second_theta = vec![-1.0, 2.5, f64::from_bits(1), 123456.789];
         meta.threads = 4;
-        let seed5 = seed_report_from_counts(
+        let mut seed5 = seed_report_from_counts(
             5,
             scores(32, 64, 32),
             scores(20, 100, 8),
@@ -1309,7 +1517,7 @@ mod tests {
                 pieces: 70,
             },
         );
-        let seed6 = seed_report_from_counts(
+        let mut seed6 = seed_report_from_counts(
             6,
             scores(42, 64, 22),
             scores(36, 68, 24),
@@ -1326,7 +1534,15 @@ mod tests {
                 pieces: 60,
             },
         );
-        assemble_report(meta, vec![5, 6], 128, vec![seed5, seed6])
+        seed5.composition = Some([
+            composition_from_counts(seed5.counts(0)),
+            composition_from_counts(seed5.counts(1)),
+        ]);
+        seed6.composition = Some([
+            composition_from_counts(seed6.counts(0)),
+            composition_from_counts(seed6.counts(1)),
+        ]);
+        assemble_report(meta, vec![5, 6], 128, vec![seed5, seed6]).unwrap()
     }
 
     fn assert_close(actual: f64, expected: f64, label: &str) {
@@ -1348,8 +1564,17 @@ mod tests {
         assert_eq!(actual, expected, "{label} keys");
     }
 
-    fn assert_side(value: &serde_json::Value, counts: SideCounts, label: &str) {
-        assert_keys(value, &["counts", "ratios"], label);
+    fn assert_side(
+        value: &serde_json::Value,
+        counts: SideCounts,
+        composition: Option<&SideComposition>,
+        label: &str,
+    ) {
+        let mut keys = vec!["counts", "ratios"];
+        if composition.is_some() {
+            keys.push("composition");
+        }
+        assert_keys(value, &keys, label);
         let json_counts = &value["counts"];
         assert_keys(
             json_counts,
@@ -1373,6 +1598,17 @@ mod tests {
                 .unwrap_or_else(|| panic!("{label}.{key} must be a number"));
             assert!(actual.is_finite(), "{label}.{key} must be finite");
             assert_close(actual, expected, &format!("{label}.{key}"));
+        }
+        match composition {
+            Some(composition) => assert_eq!(
+                value["composition"],
+                serde_json::to_value(composition).unwrap(),
+                "{label}.composition"
+            ),
+            None => assert!(
+                value.get("composition").is_none(),
+                "{label}.composition must be omitted"
+            ),
         }
     }
 
@@ -1588,11 +1824,19 @@ mod tests {
             assert_side(
                 &json_seed["first"],
                 seed_report.counts(0),
+                seed_report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[0]),
                 &format!("{label}.first"),
             );
             assert_side(
                 &json_seed["second"],
                 seed_report.counts(1),
+                seed_report
+                    .composition
+                    .as_ref()
+                    .map(|composition| &composition[1]),
                 &format!("{label}.second"),
             );
         }
@@ -1629,8 +1873,24 @@ mod tests {
             minimum_defined(&per_seed_z),
             "pooled.min_seed_seat_adjusted_z",
         );
-        assert_side(&pooled["first"], report.counts(0), "pooled.first");
-        assert_side(&pooled["second"], report.counts(1), "pooled.second");
+        assert_side(
+            &pooled["first"],
+            report.counts(0),
+            report
+                .composition
+                .as_ref()
+                .map(|composition| &composition[0]),
+            "pooled.first",
+        );
+        assert_side(
+            &pooled["second"],
+            report.counts(1),
+            report
+                .composition
+                .as_ref()
+                .map(|composition| &composition[1]),
+            "pooled.second",
+        );
 
         let adoption = &value["adoption_bar"];
         assert_keys(
@@ -1916,6 +2176,121 @@ mod tests {
     }
 
     #[test]
+    fn seed_report_composition_uses_only_duel_results() {
+        let first_counts = SideCounts {
+            raw_attack: 4,
+            b2b_clears: 1,
+            b2b_breaks: 0,
+            pieces: 1,
+        };
+        let second_counts = SideCounts {
+            raw_attack: 0,
+            b2b_clears: 0,
+            b2b_breaks: 0,
+            pieces: 1,
+        };
+        let duel = vec![MatchResult {
+            first: player_b2b(4, 4, 0, 1, false, 1, 0),
+            second: player(0, 0, 0, 1, false),
+            composition: Some(Box::new(MatchComposition {
+                first: composition_from_counts(first_counts),
+                second: composition_from_counts(second_counts),
+            })),
+        }];
+        let seat = vec![match_result(
+            player(4, 4, 0, 1, false),
+            player(0, 0, 0, 1, false),
+        )];
+        let report = build_seed_report(7, &duel, &seat).unwrap();
+        let composition = report.composition.as_ref().unwrap();
+        assert_eq!(composition[0].placements, 1);
+        assert_eq!(composition[0].clear_events, 1);
+        assert_eq!(composition[0].cleared_lines, 4);
+        assert_eq!(composition[0].clears[0].lines, 4);
+        assert_eq!(composition[0].clears[0].b2b, B2bEvent::Extend);
+        assert_eq!(composition[1].placements, 1);
+        assert_eq!(composition[1].clear_events, 0);
+        assert_eq!(composition[1].zero_line_b2b.maintain, 1);
+        assert_eq!(report.attack, [4, 0]);
+        assert_eq!(report.b2b, [1, 0]);
+        assert_eq!(report.b2b_break, [0, 0]);
+        assert_eq!(report.pieces, [1, 1]);
+    }
+
+    #[test]
+    fn seed_report_rejects_mixed_composition_presence() {
+        let mut first = match_result(player(4, 4, 0, 1, false), player(0, 0, 0, 1, false));
+        first.composition = Some(Box::new(MatchComposition {
+            first: composition_from_counts(SideCounts {
+                raw_attack: 4,
+                b2b_clears: 1,
+                b2b_breaks: 0,
+                pieces: 1,
+            }),
+            second: composition_from_counts(SideCounts {
+                raw_attack: 0,
+                b2b_clears: 0,
+                b2b_breaks: 0,
+                pieces: 1,
+            }),
+        }));
+        let second = match_result(player(0, 0, 0, 1, false), player(4, 4, 0, 1, false));
+        let seat = vec![
+            match_result(player(4, 4, 0, 1, false), player(0, 0, 0, 1, false)),
+            match_result(player(0, 0, 0, 1, false), player(4, 4, 0, 1, false)),
+        ];
+        let error = build_seed_report(7, &[first, second], &seat).unwrap_err();
+        assert_eq!(error.to_string(), "duel results mix composition presence");
+    }
+
+    #[test]
+    fn assemble_report_rejects_mixed_seed_composition_presence() {
+        let mut first = seed_report_from_counts(
+            5,
+            vec![1.0],
+            vec![0.5],
+            SideCounts {
+                raw_attack: 4,
+                b2b_clears: 1,
+                b2b_breaks: 0,
+                pieces: 1,
+            },
+            SideCounts {
+                raw_attack: 0,
+                b2b_clears: 0,
+                b2b_breaks: 0,
+                pieces: 1,
+            },
+        );
+        first.composition = Some([
+            composition_from_counts(first.counts(0)),
+            composition_from_counts(first.counts(1)),
+        ]);
+        let second = seed_report_from_counts(
+            6,
+            vec![0.0],
+            vec![0.5],
+            SideCounts {
+                raw_attack: 0,
+                b2b_clears: 0,
+                b2b_breaks: 0,
+                pieces: 1,
+            },
+            SideCounts {
+                raw_attack: 4,
+                b2b_clears: 1,
+                b2b_breaks: 0,
+                pieces: 1,
+            },
+        );
+        let error = assemble_report(report_meta(), vec![5, 6], 1, vec![first, second]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "per-seed reports mix composition presence"
+        );
+    }
+
+    #[test]
     fn assemble_report_pools_per_seed_games() {
         let seed5 = SeedReport {
             seed: 5,
@@ -1925,6 +2300,7 @@ mod tests {
             b2b: [0, 0],
             b2b_break: [0, 0],
             pieces: [8, 4],
+            composition: None,
         };
         let seed6 = SeedReport {
             seed: 6,
@@ -1934,8 +2310,9 @@ mod tests {
             b2b: [0, 0],
             b2b_break: [0, 0],
             pieces: [5, 6],
+            composition: None,
         };
-        let report = assemble_report(report_meta(), vec![5, 6], 2, vec![seed5, seed6]);
+        let report = assemble_report(report_meta(), vec![5, 6], 2, vec![seed5, seed6]).unwrap();
         assert_eq!(report.seeds, vec![5, 6]);
         assert_eq!(report.games, 2);
         assert_eq!(report.per_seed.len(), 2);
@@ -2189,7 +2566,7 @@ mod tests {
             seed_report_from_counts(5, vec![0.5], vec![0.5], first5.clone(), second5.clone());
         let seed6 =
             seed_report_from_counts(6, vec![0.5], vec![0.5], first6.clone(), second6.clone());
-        let report = assemble_report(report_meta(), vec![5, 6], 1, vec![seed5, seed6]);
+        let report = assemble_report(report_meta(), vec![5, 6], 1, vec![seed5, seed6]).unwrap();
         let pooled_first = report.counts(0);
         let pooled_second = report.counts(1);
         assert_eq!(
@@ -2552,7 +2929,7 @@ mod tests {
             SideCounts::default(),
             SideCounts::default(),
         );
-        let report = assemble_report(meta, vec![5], 1, vec![seed]);
+        let report = assemble_report(meta, vec![5], 1, vec![seed]).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&report_json(&report).unwrap()).unwrap();
         for (key, expected) in [("first", &first), ("second", &second)] {
@@ -2613,7 +2990,7 @@ mod tests {
             SideCounts::default(),
             SideCounts::default(),
         );
-        let report = assemble_report(meta, vec![9], 1, vec![seed.clone()]);
+        let report = assemble_report(meta, vec![9], 1, vec![seed.clone()]).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&report_json(&report).unwrap()).unwrap();
         assert_json_report(&report, &value, None);
@@ -2635,7 +3012,7 @@ mod tests {
             budget_second: Some(6),
         };
         meta.threads = 3;
-        let report = assemble_report(meta, vec![9], 1, vec![seed]);
+        let report = assemble_report(meta, vec![9], 1, vec![seed]).unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&report_json(&report).unwrap()).unwrap();
         assert_json_report(&report, &value, None);
@@ -2670,7 +3047,7 @@ mod tests {
             SideCounts::default(),
             SideCounts::default(),
         );
-        let report = assemble_report(meta, vec![5, 6], 128, vec![seed5, seed6]);
+        let report = assemble_report(meta, vec![5, 6], 128, vec![seed5, seed6]).unwrap();
         let json = report_json(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_json_report(&report, &value, None);

@@ -342,6 +342,7 @@ mod tests {
                 b2b: 0,
                 b2b_break: 0,
             },
+            composition: None,
         }
     }
 

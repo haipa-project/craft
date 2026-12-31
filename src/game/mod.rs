@@ -9,6 +9,7 @@ use thiserror::Error;
 use crate::live::MatchSnapshot;
 use crate::platform::Platform;
 use crate::protocol::SeatOptions;
+use crate::rules::{B2bEvent, ClearEvent, Piece, Spin};
 
 pub const DEFAULT_MOVES: u64 = 3600;
 pub const DEFAULT_BUDGET: u64 = 100;
@@ -176,6 +177,188 @@ pub struct PlayerResult {
 pub struct MatchResult {
     pub first: PlayerResult,
     pub second: PlayerResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<Box<MatchComposition>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceKind {
+    T,
+    NonT,
+}
+
+impl PieceKind {
+    fn from_piece(piece: Piece) -> Self {
+        if piece == Piece::T {
+            Self::T
+        } else {
+            Self::NonT
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct B2bCounts {
+    pub extend: u64,
+    pub maintain: u64,
+    #[serde(rename = "break")]
+    pub break_events: u64,
+    #[serde(rename = "no-chain")]
+    pub no_chain: u64,
+}
+
+impl B2bCounts {
+    fn record(&mut self, event: B2bEvent) {
+        match event {
+            B2bEvent::Extend => self.extend += 1,
+            B2bEvent::Maintain => self.maintain += 1,
+            B2bEvent::Break => self.break_events += 1,
+            B2bEvent::NoChain => self.no_chain += 1,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.extend += other.extend;
+        self.maintain += other.maintain;
+        self.break_events += other.break_events;
+        self.no_chain += other.no_chain;
+    }
+
+    pub fn total(self) -> u64 {
+        self.extend + self.maintain + self.break_events + self.no_chain
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearCount {
+    pub spin: Spin,
+    pub lines: u8,
+    pub piece: PieceKind,
+    pub garbage_rows: u8,
+    pub stack_rows: u8,
+    pub perfect_clear: bool,
+    pub b2b: B2bEvent,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideComposition {
+    pub placements: u64,
+    pub clear_events: u64,
+    pub cleared_lines: u64,
+    pub b2b: B2bCounts,
+    pub zero_line_b2b: B2bCounts,
+    pub clears: Vec<ClearCount>,
+}
+
+impl SideComposition {
+    pub fn record(&mut self, event: ClearEvent, piece: Piece) {
+        self.placements += 1;
+        self.b2b.record(event.b2b);
+        if event.lines == 0 {
+            self.zero_line_b2b.record(event.b2b);
+            return;
+        }
+        self.clear_events += 1;
+        self.cleared_lines += u64::from(event.lines);
+        let piece = PieceKind::from_piece(piece);
+        if let Some(existing) = self.clears.iter_mut().find(|clear| {
+            clear.spin == event.spin
+                && clear.lines == event.lines
+                && clear.piece == piece
+                && clear.garbage_rows == event.garbage_rows
+                && clear.stack_rows == event.stack_rows
+                && clear.perfect_clear == event.perfect_clear
+                && clear.b2b == event.b2b
+        }) {
+            existing.count += 1;
+        } else {
+            self.clears.push(ClearCount {
+                spin: event.spin,
+                lines: event.lines,
+                piece,
+                garbage_rows: event.garbage_rows,
+                stack_rows: event.stack_rows,
+                perfect_clear: event.perfect_clear,
+                b2b: event.b2b,
+                count: 1,
+            });
+        }
+        self.clears.sort_by_key(Self::sort_key);
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.placements += other.placements;
+        self.clear_events += other.clear_events;
+        self.cleared_lines += other.cleared_lines;
+        self.b2b.add(other.b2b);
+        self.zero_line_b2b.add(other.zero_line_b2b);
+        for clear in &other.clears {
+            if let Some(existing) = self.clears.iter_mut().find(|existing| {
+                existing.spin == clear.spin
+                    && existing.lines == clear.lines
+                    && existing.piece == clear.piece
+                    && existing.garbage_rows == clear.garbage_rows
+                    && existing.stack_rows == clear.stack_rows
+                    && existing.perfect_clear == clear.perfect_clear
+                    && existing.b2b == clear.b2b
+            }) {
+                existing.count += clear.count;
+            } else {
+                self.clears.push(*clear);
+            }
+        }
+        self.clears.sort_by_key(Self::sort_key);
+    }
+
+    pub fn clear_count_sum(&self) -> u64 {
+        self.clears.iter().map(|clear| clear.count).sum()
+    }
+
+    pub fn clear_line_sum(&self) -> u64 {
+        self.clears
+            .iter()
+            .map(|clear| u64::from(clear.lines) * clear.count)
+            .sum()
+    }
+
+    pub fn zero_line_total(&self) -> u64 {
+        self.placements - self.clear_events
+    }
+
+    fn sort_key(clear: &ClearCount) -> (u8, u8, u8, u8, u8, bool, u8) {
+        let spin = match clear.spin {
+            Spin::None => 0,
+            Spin::Mini => 1,
+            Spin::Full => 2,
+        };
+        let piece = match clear.piece {
+            PieceKind::T => 0,
+            PieceKind::NonT => 1,
+        };
+        let b2b = match clear.b2b {
+            B2bEvent::Extend => 0,
+            B2bEvent::Maintain => 1,
+            B2bEvent::Break => 2,
+            B2bEvent::NoChain => 3,
+        };
+        (
+            clear.lines,
+            spin,
+            piece,
+            clear.garbage_rows,
+            clear.stack_rows,
+            clear.perfect_clear,
+            b2b,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchComposition {
+    pub first: SideComposition,
+    pub second: SideComposition,
 }
 
 pub fn score_result(result: &MatchResult) -> f64 {
@@ -252,21 +435,25 @@ mod tests {
         let win_by_dead = MatchResult {
             first: player(0, 0, 0, 1, false),
             second: player(10, 10, 1, 1, true),
+            ..MatchResult::default()
         };
         assert_eq!(score_result(&win_by_dead), 1.0);
         let tie = MatchResult {
             first: player(4, 4, 2, 2, false),
             second: player(0, 0, 0, 1, false),
+            ..MatchResult::default()
         };
         assert_eq!(score_result(&tie), 1.0);
         let equal = MatchResult {
             first: player(4, 4, 2, 2, false),
             second: player(4, 4, 2, 2, false),
+            ..MatchResult::default()
         };
         assert_eq!(score_result(&equal), 0.5);
         let loss = MatchResult {
             first: player(0, 0, 0, 1, false),
             second: player(4, 4, 2, 2, false),
+            ..MatchResult::default()
         };
         assert_eq!(score_result(&loss), 0.0);
     }
@@ -340,6 +527,111 @@ mod tests {
             serde_json::from_value(serde_json::json!({"budget": 200, "budget_first": 150}))
                 .unwrap();
         assert_eq!(decoded, options);
+    }
+
+    fn clear_event(
+        lines: u8,
+        spin: Spin,
+        garbage_rows: u8,
+        stack_rows: u8,
+        perfect_clear: bool,
+        b2b: B2bEvent,
+    ) -> ClearEvent {
+        ClearEvent {
+            lines,
+            spin,
+            garbage_rows,
+            stack_rows,
+            perfect_clear,
+            b2b,
+        }
+    }
+
+    #[test]
+    fn composition_counts_and_reconciles() {
+        let mut composition = SideComposition::default();
+        let quad = clear_event(4, Spin::None, 0, 4, false, B2bEvent::Extend);
+        composition.record(quad, Piece::T);
+        composition.record(quad, Piece::T);
+        composition.record(
+            clear_event(1, Spin::Mini, 0, 1, false, B2bEvent::Extend),
+            Piece::Z,
+        );
+        composition.record(
+            clear_event(0, Spin::None, 0, 0, false, B2bEvent::Maintain),
+            Piece::T,
+        );
+        composition.record(
+            clear_event(1, Spin::None, 0, 1, false, B2bEvent::Break),
+            Piece::I,
+        );
+
+        assert_eq!(composition.placements, 5);
+        assert_eq!(composition.clear_events, 4);
+        assert_eq!(composition.cleared_lines, 10);
+        assert_eq!(composition.b2b.extend, 3);
+        assert_eq!(composition.b2b.maintain, 1);
+        assert_eq!(composition.b2b.break_events, 1);
+        assert_eq!(composition.b2b.no_chain, 0);
+        assert_eq!(composition.b2b.total(), 5);
+        assert_eq!(composition.zero_line_b2b.total(), 1);
+        assert_eq!(composition.zero_line_b2b.maintain, 1);
+        assert_eq!(composition.zero_line_b2b.extend, 0);
+        assert_eq!(composition.zero_line_b2b.break_events, 0);
+        assert_eq!(composition.clear_count_sum(), 4);
+        assert_eq!(composition.clear_line_sum(), 10);
+        assert_eq!(composition.zero_line_total(), 1);
+        assert_eq!(composition.clears[0].lines, 1);
+        assert_eq!(composition.clears[0].piece, PieceKind::NonT);
+        assert_eq!(composition.clears[0].b2b, B2bEvent::Break);
+        assert_eq!(composition.clears[2].lines, 4);
+        assert_eq!(composition.clears[2].count, 2);
+        assert_eq!(composition.clears[2].piece, PieceKind::T);
+    }
+
+    #[test]
+    fn composition_pools_counts_and_clear_groups() {
+        let quad = clear_event(4, Spin::None, 0, 4, false, B2bEvent::Extend);
+        let mut first = SideComposition::default();
+        first.record(quad, Piece::T);
+        first.record(
+            clear_event(0, Spin::None, 0, 0, false, B2bEvent::NoChain),
+            Piece::L,
+        );
+        let mut second = SideComposition::default();
+        second.record(quad, Piece::T);
+        second.record(quad, Piece::T);
+        second.record(
+            clear_event(2, Spin::Full, 1, 1, false, B2bEvent::Extend),
+            Piece::S,
+        );
+
+        let mut pooled = first.clone();
+        pooled.add(&second);
+        assert_eq!(pooled.placements, 5);
+        assert_eq!(pooled.clear_events, 4);
+        assert_eq!(pooled.cleared_lines, 14);
+        assert_eq!(pooled.b2b.extend, 4);
+        assert_eq!(pooled.b2b.no_chain, 1);
+        assert_eq!(pooled.b2b.total(), 5);
+        assert_eq!(pooled.clears.len(), 2);
+        assert_eq!(pooled.clears[0].lines, 2);
+        assert_eq!(pooled.clears[0].garbage_rows, 1);
+        assert_eq!(pooled.clears[0].stack_rows, 1);
+        assert_eq!(pooled.clears[1].lines, 4);
+        assert_eq!(pooled.clears[1].count, 3);
+        assert_eq!(pooled.clear_count_sum(), 4);
+        assert_eq!(pooled.clear_line_sum(), 14);
+        assert_eq!(pooled.zero_line_total(), 1);
+
+        let json = serde_json::to_value(&pooled).unwrap();
+        assert_eq!(json["placements"], 5);
+        assert_eq!(json["b2b"]["extend"], 4);
+        assert_eq!(json["b2b"]["maintain"], 0);
+        assert_eq!(json["b2b"]["break"], 0);
+        assert_eq!(json["b2b"]["no-chain"], 1);
+        assert_eq!(json["clears"][1]["piece"], "t");
+        assert_eq!(json["clears"][1]["b2b"], "extend");
     }
 
     #[test]

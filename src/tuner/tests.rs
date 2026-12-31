@@ -49,7 +49,11 @@ fn default_formula() -> ScoreFormula {
 }
 
 fn match_result(first: PlayerResult, second: PlayerResult) -> MatchResult {
-    MatchResult { first, second }
+    MatchResult {
+        first,
+        second,
+        composition: None,
+    }
 }
 
 fn sample_center() -> Vec<f64> {

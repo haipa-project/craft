@@ -15,9 +15,30 @@ pub use piece::{piece_cells, piece_shape_valid, spawn_cells, spawn_x, Piece, Spi
 pub use rng::{make_bag, mixed_seed, shuffle, uniform_below, uniform_unit, Mt19937_64};
 pub use toj::{TojBattle, TojRules};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::Platform;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum B2bEvent {
+    Extend,
+    Maintain,
+    Break,
+    #[default]
+    NoChain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearEvent {
+    pub lines: u8,
+    pub spin: Spin,
+    pub garbage_rows: u8,
+    pub stack_rows: u8,
+    pub perfect_clear: bool,
+    pub b2b: B2bEvent,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TurnOutcome {
@@ -29,6 +50,7 @@ pub struct TurnOutcome {
     pub dead: bool,
     pub b2b_clear: bool,
     pub b2b_break: bool,
+    pub clear: Option<ClearEvent>,
 }
 
 impl TurnOutcome {
@@ -47,6 +69,7 @@ impl TurnOutcome {
             dead,
             b2b_clear: false,
             b2b_break: false,
+            clear: None,
         }
     }
 
