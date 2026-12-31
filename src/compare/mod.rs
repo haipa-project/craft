@@ -904,6 +904,117 @@ fn validate_side_composition(
     if composition.zero_line_b2b.extend != 0 || composition.zero_line_b2b.break_events != 0 {
         bail!("{label}: zero-line placements must not extend or break b2b");
     }
+    let both = composition.long_chain.both;
+    let own = composition.long_chain.own;
+    if both.eligible > own.eligible {
+        bail!(
+            "{label}: long_chain both.eligible {} > own.eligible {}",
+            both.eligible,
+            own.eligible
+        );
+    }
+    if own.eligible > composition.placements {
+        bail!(
+            "{label}: long_chain own.eligible {} > placements {}",
+            own.eligible,
+            composition.placements
+        );
+    }
+    if both.extends > own.extends {
+        bail!(
+            "{label}: long_chain both.extends {} > own.extends {}",
+            both.extends,
+            own.extends
+        );
+    }
+    if own.extends > composition.b2b.extend {
+        bail!(
+            "{label}: long_chain own.extends {} > b2b.extend {}",
+            own.extends,
+            composition.b2b.extend
+        );
+    }
+    if both.breaks > own.breaks {
+        bail!(
+            "{label}: long_chain both.breaks {} > own.breaks {}",
+            both.breaks,
+            own.breaks
+        );
+    }
+    if own.breaks > composition.b2b.break_events {
+        bail!(
+            "{label}: long_chain own.breaks {} > b2b.break {}",
+            own.breaks,
+            composition.b2b.break_events
+        );
+    }
+    if both.no_break_eligible > own.no_break_eligible {
+        bail!(
+            "{label}: long_chain both.no_break_eligible {} > own.no_break_eligible {}",
+            both.no_break_eligible,
+            own.no_break_eligible
+        );
+    }
+    if own.no_break_eligible > composition.placements {
+        bail!(
+            "{label}: long_chain own.no_break_eligible {} > placements {}",
+            own.no_break_eligible,
+            composition.placements
+        );
+    }
+    if both.no_break_extends > own.no_break_extends {
+        bail!(
+            "{label}: long_chain both.no_break_extends {} > own.no_break_extends {}",
+            both.no_break_extends,
+            own.no_break_extends
+        );
+    }
+    if own.no_break_extends > composition.b2b.extend {
+        bail!(
+            "{label}: long_chain own.no_break_extends {} > b2b.extend {}",
+            own.no_break_extends,
+            composition.b2b.extend
+        );
+    }
+    for (name, counts) in [("both", both), ("own", own)] {
+        if counts.breaks > counts.eligible {
+            bail!(
+                "{label}: long_chain {name}.breaks {} > eligible {}",
+                counts.breaks,
+                counts.eligible
+            );
+        }
+        if counts.no_break_eligible != counts.eligible - counts.breaks {
+            bail!(
+                "{label}: long_chain {name}.no_break_eligible {} != eligible {} - breaks {}",
+                counts.no_break_eligible,
+                counts.eligible,
+                counts.breaks
+            );
+        }
+        if counts.no_break_extends != counts.extends {
+            bail!(
+                "{label}: long_chain {name}.no_break_extends {} != extends {}",
+                counts.no_break_extends,
+                counts.extends
+            );
+        }
+        if counts.extends + counts.breaks > counts.eligible {
+            bail!(
+                "{label}: long_chain {name}.extends {} + breaks {} > eligible {}",
+                counts.extends,
+                counts.breaks,
+                counts.eligible
+            );
+        }
+        if counts.no_break_extends > counts.no_break_eligible {
+            bail!(
+                "{label}: long_chain {name}.no_break_extends {} > no_break_eligible {}",
+                counts.no_break_extends,
+                counts.no_break_eligible
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1037,6 +1148,24 @@ fn validate_report_composition(report: &CompareReport) -> Result<()> {
             &composition[1],
             &format!("seed {} second", seed_report.seed),
         )?;
+    }
+    for (side, label) in [(0usize, "pooled first"), (1usize, "pooled second")] {
+        let mut expected = SideComposition::default();
+        for seed_report in &report.per_seed {
+            let Some(seed_composition) = &seed_report.composition else {
+                bail!(
+                    "seed {} is missing composition diagnostics",
+                    seed_report.seed
+                );
+            };
+            expected.add(&seed_composition[side]);
+        }
+        if composition[side].long_chain != expected.long_chain {
+            bail!("{label}: pooled long_chain does not equal the sum of per-seed long_chain");
+        }
+        if composition[side] != expected {
+            bail!("{label}: pooled composition does not equal the sum of per-seed compositions");
+        }
     }
     Ok(())
 }
@@ -1369,7 +1498,7 @@ pub fn run(config: CompareConfig) -> Result<CompareReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{MatchComposition, PlayerResult};
+    use crate::game::{LongChainCounts, MatchComposition, PlayerResult};
     use crate::progress::DiscardReporter;
     use crate::rules::{B2bEvent, ClearEvent, Piece, Spin};
     use crate::theta::{resolve_theta, write_theta};
@@ -2287,6 +2416,178 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "per-seed reports mix composition presence"
+        );
+    }
+
+    fn long_chain_side() -> (SideCounts, SideComposition) {
+        let counts = SideCounts {
+            raw_attack: 6,
+            b2b_clears: 3,
+            b2b_breaks: 2,
+            pieces: 6,
+        };
+        let mut composition = SideComposition::default();
+        for _ in 0..3 {
+            composition.record(
+                ClearEvent {
+                    lines: 4,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 4,
+                    perfect_clear: false,
+                    b2b: B2bEvent::Extend,
+                },
+                Piece::T,
+            );
+        }
+        for _ in 0..2 {
+            composition.record(
+                ClearEvent {
+                    lines: 1,
+                    spin: Spin::None,
+                    garbage_rows: 0,
+                    stack_rows: 1,
+                    perfect_clear: false,
+                    b2b: B2bEvent::Break,
+                },
+                Piece::Z,
+            );
+        }
+        composition.record(
+            ClearEvent {
+                lines: 0,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 0,
+                perfect_clear: false,
+                b2b: B2bEvent::Maintain,
+            },
+            Piece::T,
+        );
+        composition.long_chain.both = LongChainCounts {
+            eligible: 4,
+            extends: 2,
+            breaks: 2,
+            no_break_eligible: 2,
+            no_break_extends: 2,
+        };
+        composition.long_chain.own = LongChainCounts {
+            eligible: 5,
+            extends: 3,
+            breaks: 2,
+            no_break_eligible: 3,
+            no_break_extends: 3,
+        };
+        (counts, composition)
+    }
+
+    fn assert_long_chain_rejected(label: &str, counts: &SideCounts, composition: &SideComposition) {
+        let error = validate_side_composition(counts.clone(), composition, "test")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("long_chain"), "{label}: {error}");
+    }
+
+    #[test]
+    fn long_chain_validation_accepts_consistent_side() {
+        let (counts, composition) = long_chain_side();
+        validate_side_composition(counts, &composition, "test").unwrap();
+    }
+
+    #[test]
+    fn long_chain_validation_rejects_bounds() {
+        let (counts, base) = long_chain_side();
+        let mut composition = base.clone();
+        composition.long_chain.both.eligible = 6;
+        assert_long_chain_rejected("both eligible over own", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.eligible = 7;
+        assert_long_chain_rejected("own eligible over placements", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.both.extends = 4;
+        assert_long_chain_rejected("both extends over own", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.extends = 4;
+        assert_long_chain_rejected("own extends over b2b extend", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.both.breaks = 3;
+        assert_long_chain_rejected("both breaks over own", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.breaks = 3;
+        assert_long_chain_rejected("own breaks over b2b break", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.both.no_break_eligible = 4;
+        assert_long_chain_rejected("both no_break_eligible over own", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.no_break_eligible = 7;
+        assert_long_chain_rejected(
+            "own no_break_eligible over placements",
+            &counts,
+            &composition,
+        );
+        let mut composition = base.clone();
+        composition.long_chain.both.no_break_extends = 4;
+        assert_long_chain_rejected("both no_break_extends over own", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.no_break_extends = 4;
+        assert_long_chain_rejected(
+            "own no_break_extends over b2b extend",
+            &counts,
+            &composition,
+        );
+    }
+
+    #[test]
+    fn long_chain_validation_rejects_internal_inconsistencies() {
+        let (counts, base) = long_chain_side();
+        let mut composition = base.clone();
+        composition.long_chain.both = LongChainCounts {
+            eligible: 1,
+            extends: 0,
+            breaks: 2,
+            no_break_eligible: 1,
+            no_break_extends: 0,
+        };
+        assert_long_chain_rejected("both breaks over eligible", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.both = LongChainCounts {
+            eligible: 1,
+            extends: 0,
+            breaks: 0,
+            no_break_eligible: 1,
+            no_break_extends: 0,
+        };
+        composition.long_chain.own.eligible = 1;
+        assert_long_chain_rejected("own breaks over eligible", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.no_break_eligible = 2;
+        assert_long_chain_rejected("no_break_eligible mismatch", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.no_break_extends = 2;
+        assert_long_chain_rejected("no_break_extends mismatch", &counts, &composition);
+        let mut composition = base.clone();
+        composition.long_chain.own.eligible = 4;
+        composition.long_chain.own.no_break_eligible = 2;
+        assert_long_chain_rejected("extends plus breaks over eligible", &counts, &composition);
+    }
+
+    #[test]
+    fn long_chain_validation_rejects_pooled_sum_mismatch() {
+        let mut report = sample_report();
+        let composition = report.per_seed[0].composition.as_mut().unwrap();
+        composition[0].long_chain.own = LongChainCounts {
+            eligible: 1,
+            extends: 0,
+            breaks: 0,
+            no_break_eligible: 1,
+            no_break_extends: 0,
+        };
+        let error = validate_report_composition(&report)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("pooled long_chain does not equal the sum"),
+            "{error}"
         );
     }
 

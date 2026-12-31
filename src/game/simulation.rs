@@ -90,6 +90,20 @@ struct PlayerRuntime<R: PlatformRules> {
     last_clear: usize,
 }
 
+fn turn_start_b2b<R: PlatformRules>(
+    first: &PlayerRuntime<R>,
+    second: &PlayerRuntime<R>,
+) -> [i32; 2] {
+    if R::PLATFORM == Platform::Io {
+        [
+            R::display_counters(&first.battle).1,
+            R::display_counters(&second.battle).1,
+        ]
+    } else {
+        [0, 0]
+    }
+}
+
 impl<R: PlatformRules> PlayerRuntime<R> {
     fn new(seed: u64) -> Self {
         let lookahead = R::QUEUE_LENGTH;
@@ -144,6 +158,7 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         &mut self,
         engine: &mut EngineClient,
         opponent: Option<&PlayerRuntime<R>>,
+        opponent_b2b_before: i32,
         allow_stall: bool,
         cancel: &AtomicBool,
         log: Option<&(dyn Fn(&str) + Send + Sync)>,
@@ -203,6 +218,11 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         self.last_clear = clear;
         self.stream.consume(movement.hold);
         let perfect_clear = self.board.is_empty();
+        let own_b2b_before = if R::PLATFORM == Platform::Io {
+            R::display_counters(&self.battle).1
+        } else {
+            0
+        };
         let outcome = R::resolve_turn(
             &mut self.battle,
             &mut self.board,
@@ -219,16 +239,35 @@ impl<R: PlatformRules> PlayerRuntime<R> {
         self.stats.clear += clear as u64;
         self.stats.b2b += u64::from(outcome.b2b_clear);
         self.stats.b2b_break += u64::from(outcome.b2b_break);
-        self.record_outcome(movement.piece, &outcome);
+        self.record_outcome(
+            movement.piece,
+            &outcome,
+            own_b2b_before,
+            opponent_b2b_before,
+        );
         if outcome.dead {
             self.stats.dead = true;
         }
         Ok(MoveAttempt::Placed(outcome))
     }
 
-    fn record_outcome(&mut self, piece: Piece, outcome: &TurnOutcome) {
+    fn record_outcome(
+        &mut self,
+        piece: Piece,
+        outcome: &TurnOutcome,
+        own_b2b_before: i32,
+        opponent_b2b_before: i32,
+    ) {
         if let Some(event) = outcome.clear {
             self.composition.record(event, piece);
+            if R::PLATFORM == Platform::Io {
+                self.composition.record_long_chain(
+                    own_b2b_before,
+                    opponent_b2b_before,
+                    outcome.b2b_clear,
+                    outcome.b2b_break,
+                );
+            }
         }
     }
 
@@ -384,6 +423,7 @@ fn play_turns<R: PlatformRules>(
         if cancel.load(Ordering::Relaxed) {
             return Err(MatchError::Canceled);
         }
+        let turn_b2b = turn_start_b2b(&first, &second);
         let mut first_outcome: Option<TurnOutcome> = None;
         let mut second_outcome: Option<TurnOutcome> = None;
         let mut first_done = false;
@@ -400,7 +440,14 @@ fn play_turns<R: PlatformRules>(
             if !first_done {
                 first.stream.fill::<R>(first.lookahead);
                 second.stream.fill::<R>(second.lookahead);
-                match first.take_move(first_engine, Some(&second), !force_first, cancel, log)? {
+                match first.take_move(
+                    first_engine,
+                    Some(&second),
+                    turn_b2b[1],
+                    !force_first,
+                    cancel,
+                    log,
+                )? {
                     MoveAttempt::Placed(outcome) => {
                         first_done = true;
                         force_first = false;
@@ -456,7 +503,14 @@ fn play_turns<R: PlatformRules>(
             if !second_done {
                 first.stream.fill::<R>(first.lookahead);
                 second.stream.fill::<R>(second.lookahead);
-                match second.take_move(second_engine, Some(&first), !force_second, cancel, log)? {
+                match second.take_move(
+                    second_engine,
+                    Some(&first),
+                    turn_b2b[0],
+                    !force_second,
+                    cancel,
+                    log,
+                )? {
                     MoveAttempt::Placed(outcome) => {
                         second_done = true;
                         force_second = false;
@@ -557,7 +611,9 @@ fn emit_snapshot<R: PlatformRules>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::LongChainComposition;
     use crate::rules::piece::Piece;
+    use crate::rules::{B2bEvent, ClearEvent, IoBattle, Spin};
 
     #[test]
     fn piece_stream_matches_cpp_hold_consumption() {
@@ -724,5 +780,129 @@ mod tests {
                 pending: 0
             }
         );
+    }
+
+    fn clear_outcome(b2b_clear: bool) -> TurnOutcome {
+        TurnOutcome {
+            clear: Some(ClearEvent {
+                lines: 1,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 1,
+                perfect_clear: false,
+                b2b: if b2b_clear {
+                    B2bEvent::Extend
+                } else {
+                    B2bEvent::NoChain
+                },
+            }),
+            b2b_clear,
+            ..TurnOutcome::default()
+        }
+    }
+
+    #[test]
+    fn long_chain_uses_turn_start_b2b_snapshot() {
+        let mut first = PlayerRuntime::<IoRules>::new(1);
+        let mut second = PlayerRuntime::<IoRules>::new(2);
+        first.battle.b2b = 29;
+        second.battle.b2b = 30;
+        let turn_b2b = turn_start_b2b(&first, &second);
+        assert_eq!(turn_b2b, [29, 30]);
+
+        first.battle.b2b = 30;
+        first.record_outcome(Piece::T, &clear_outcome(true), turn_b2b[0], turn_b2b[1]);
+        assert_eq!(first.composition.long_chain.own.eligible, 0);
+        assert_eq!(first.composition.long_chain.both.eligible, 0);
+        assert_eq!(turn_b2b, [29, 30]);
+        assert_eq!(turn_start_b2b(&first, &second), [30, 30]);
+
+        second.record_outcome(Piece::T, &clear_outcome(true), turn_b2b[1], turn_b2b[0]);
+        assert_eq!(second.composition.long_chain.own.eligible, 1);
+        assert_eq!(second.composition.long_chain.own.extends, 1);
+        assert_eq!(second.composition.long_chain.both.eligible, 0);
+        assert_eq!(second.composition.long_chain.both.extends, 0);
+    }
+
+    #[test]
+    fn long_chain_record_outcome_covers_zero_line_extend_and_break() {
+        let mut player = PlayerRuntime::<IoRules>::new(1);
+        player.record_outcome(Piece::T, &clear_outcome(true), 30, 30);
+        let zero_line = TurnOutcome {
+            clear: Some(ClearEvent {
+                lines: 0,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 0,
+                perfect_clear: false,
+                b2b: B2bEvent::Maintain,
+            }),
+            ..TurnOutcome::default()
+        };
+        player.record_outcome(Piece::T, &zero_line, 30, 30);
+        let broken = TurnOutcome {
+            clear: Some(ClearEvent {
+                lines: 1,
+                spin: Spin::None,
+                garbage_rows: 0,
+                stack_rows: 1,
+                perfect_clear: false,
+                b2b: B2bEvent::Break,
+            }),
+            b2b_break: true,
+            ..TurnOutcome::default()
+        };
+        player.record_outcome(Piece::Z, &broken, 30, 30);
+        assert_eq!(player.composition.placements, 3);
+        assert_eq!(player.composition.clear_events, 2);
+        assert_eq!(player.composition.long_chain.own.eligible, 3);
+        assert_eq!(player.composition.long_chain.own.extends, 1);
+        assert_eq!(player.composition.long_chain.own.breaks, 1);
+        assert_eq!(player.composition.long_chain.own.no_break_eligible, 2);
+        assert_eq!(player.composition.long_chain.own.no_break_extends, 1);
+        assert_eq!(
+            player.composition.long_chain.own,
+            player.composition.long_chain.both
+        );
+    }
+
+    #[test]
+    fn long_chain_record_outcome_is_io_only() {
+        let outcome = clear_outcome(true);
+        let mut toj = PlayerRuntime::<TojRules>::new(1);
+        toj.record_outcome(Piece::T, &outcome, 30, 30);
+        assert_eq!(toj.composition.placements, 1);
+        assert_eq!(toj.composition.long_chain, LongChainComposition::default());
+        let mut botris = PlayerRuntime::<BotrisRules>::new(1);
+        botris.record_outcome(Piece::T, &outcome, 30, 30);
+        assert_eq!(botris.composition.placements, 1);
+        assert_eq!(
+            botris.composition.long_chain,
+            LongChainComposition::default()
+        );
+        let mut io = PlayerRuntime::<IoRules>::new(1);
+        io.record_outcome(Piece::T, &outcome, 30, 30);
+        assert_eq!(io.composition.long_chain.own.eligible, 1);
+        assert_eq!(io.composition.long_chain.both.eligible, 1);
+    }
+
+    #[test]
+    fn long_chain_perfect_clear_counts_once() {
+        let mut battle = IoBattle {
+            b2b: 30,
+            ..IoBattle::default()
+        };
+        let mut board = Board::new();
+        let mut rng = Mt19937_64::new(7);
+        let outcome =
+            IoRules::resolve_turn(&mut battle, &mut board, 1, 0, Spin::Full, true, &mut rng);
+        assert!(outcome.b2b_clear);
+        assert_eq!(battle.b2b, 32);
+        let mut player = PlayerRuntime::<IoRules>::new(1);
+        player.record_outcome(Piece::T, &outcome, 30, 30);
+        assert_eq!(player.composition.long_chain.both.eligible, 1);
+        assert_eq!(player.composition.long_chain.both.extends, 1);
+        assert_eq!(player.composition.long_chain.both.no_break_extends, 1);
+        assert_eq!(player.composition.long_chain.own.extends, 1);
     }
 }

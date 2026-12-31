@@ -13,6 +13,7 @@ use crate::rules::{B2bEvent, ClearEvent, Piece, Spin};
 
 pub const DEFAULT_MOVES: u64 = 3600;
 pub const DEFAULT_BUDGET: u64 = 100;
+pub const LONG_CHAIN_B2B_MIN: i32 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seat {
@@ -230,6 +231,56 @@ impl B2bCounts {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LongChainCounts {
+    pub eligible: u64,
+    pub extends: u64,
+    pub breaks: u64,
+    pub no_break_eligible: u64,
+    pub no_break_extends: u64,
+}
+
+impl LongChainCounts {
+    fn record(&mut self, b2b_clear: bool, b2b_break: bool) {
+        self.eligible += 1;
+        if b2b_clear {
+            self.extends += 1;
+        }
+        if b2b_break {
+            self.breaks += 1;
+        }
+        if !b2b_break {
+            self.no_break_eligible += 1;
+            if b2b_clear {
+                self.no_break_extends += 1;
+            }
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.eligible += other.eligible;
+        self.extends += other.extends;
+        self.breaks += other.breaks;
+        self.no_break_eligible += other.no_break_eligible;
+        self.no_break_extends += other.no_break_extends;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LongChainComposition {
+    pub both: LongChainCounts,
+    pub own: LongChainCounts,
+}
+
+impl LongChainComposition {
+    fn add(&mut self, other: &Self) {
+        self.both.add(other.both);
+        self.own.add(other.own);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearCount {
     pub spin: Spin,
@@ -250,6 +301,8 @@ pub struct SideComposition {
     pub b2b: B2bCounts,
     pub zero_line_b2b: B2bCounts,
     pub clears: Vec<ClearCount>,
+    #[serde(default)]
+    pub long_chain: LongChainComposition,
 }
 
 impl SideComposition {
@@ -288,12 +341,30 @@ impl SideComposition {
         self.clears.sort_by_key(Self::sort_key);
     }
 
+    pub fn record_long_chain(
+        &mut self,
+        own_b2b_before: i32,
+        opponent_b2b_before: i32,
+        b2b_clear: bool,
+        b2b_break: bool,
+    ) {
+        let own_eligible = own_b2b_before >= LONG_CHAIN_B2B_MIN;
+        let both_eligible = own_eligible && opponent_b2b_before >= LONG_CHAIN_B2B_MIN;
+        if own_eligible {
+            self.long_chain.own.record(b2b_clear, b2b_break);
+        }
+        if both_eligible {
+            self.long_chain.both.record(b2b_clear, b2b_break);
+        }
+    }
+
     pub fn add(&mut self, other: &Self) {
         self.placements += other.placements;
         self.clear_events += other.clear_events;
         self.cleared_lines += other.cleared_lines;
         self.b2b.add(other.b2b);
         self.zero_line_b2b.add(other.zero_line_b2b);
+        self.long_chain.add(&other.long_chain);
         for clear in &other.clears {
             if let Some(existing) = self.clears.iter_mut().find(|existing| {
                 existing.spin == clear.spin
@@ -632,6 +703,146 @@ mod tests {
         assert_eq!(json["b2b"]["no-chain"], 1);
         assert_eq!(json["clears"][1]["piece"], "t");
         assert_eq!(json["clears"][1]["b2b"], "extend");
+    }
+
+    #[test]
+    fn long_chain_eligibility_thresholds_and_branches() {
+        let mut composition = SideComposition::default();
+        composition.record_long_chain(29, 30, true, false);
+        assert_eq!(composition.long_chain, LongChainComposition::default());
+        composition.record_long_chain(29, 29, true, false);
+        assert_eq!(composition.long_chain, LongChainComposition::default());
+
+        composition.record_long_chain(30, 29, true, false);
+        assert_eq!(composition.long_chain.own.eligible, 1);
+        assert_eq!(composition.long_chain.own.extends, 1);
+        assert_eq!(composition.long_chain.own.breaks, 0);
+        assert_eq!(composition.long_chain.own.no_break_eligible, 1);
+        assert_eq!(composition.long_chain.own.no_break_extends, 1);
+        assert_eq!(composition.long_chain.both, LongChainCounts::default());
+
+        composition.record_long_chain(30, 30, false, false);
+        assert_eq!(composition.long_chain.both.eligible, 1);
+        assert_eq!(composition.long_chain.both.extends, 0);
+        assert_eq!(composition.long_chain.both.no_break_eligible, 1);
+        assert_eq!(composition.long_chain.both.no_break_extends, 0);
+        assert_eq!(composition.long_chain.own.eligible, 2);
+
+        composition.record_long_chain(31, 31, true, false);
+        assert_eq!(composition.long_chain.both.eligible, 2);
+        assert_eq!(composition.long_chain.both.extends, 1);
+        assert_eq!(composition.long_chain.both.no_break_eligible, 2);
+        assert_eq!(composition.long_chain.both.no_break_extends, 1);
+        assert_eq!(composition.long_chain.own.eligible, 3);
+
+        composition.record_long_chain(31, 31, false, true);
+        assert_eq!(composition.long_chain.both.eligible, 3);
+        assert_eq!(composition.long_chain.both.extends, 1);
+        assert_eq!(composition.long_chain.both.breaks, 1);
+        assert_eq!(composition.long_chain.both.no_break_eligible, 2);
+        assert_eq!(composition.long_chain.both.no_break_extends, 1);
+        assert_eq!(composition.long_chain.own.eligible, 4);
+        assert_eq!(composition.long_chain.own.extends, 2);
+        assert_eq!(composition.long_chain.own.breaks, 1);
+        assert_eq!(composition.long_chain.own.no_break_eligible, 3);
+        assert_eq!(composition.long_chain.own.no_break_extends, 2);
+
+        composition.record_long_chain(30, 31, false, false);
+        assert_eq!(composition.long_chain.own.eligible, 5);
+        assert_eq!(composition.long_chain.own.no_break_eligible, 4);
+        assert_eq!(composition.long_chain.both.eligible, 4);
+        assert_eq!(composition.long_chain.both.no_break_eligible, 3);
+    }
+
+    #[test]
+    fn long_chain_pools_counts_and_ratios_of_sums() {
+        let empty = SideComposition::default();
+        assert_eq!(empty.long_chain, LongChainComposition::default());
+
+        let mut first = SideComposition::default();
+        first.record_long_chain(30, 30, true, false);
+        first.record_long_chain(31, 29, false, false);
+        assert_eq!(first.long_chain.own.eligible, 2);
+        assert_eq!(first.long_chain.own.extends, 1);
+        assert_eq!(first.long_chain.both.eligible, 1);
+        assert_eq!(first.long_chain.both.extends, 1);
+
+        let mut second = SideComposition::default();
+        second.record_long_chain(30, 30, true, false);
+        second.record_long_chain(30, 30, false, false);
+        second.record_long_chain(30, 30, false, true);
+        assert_eq!(second.long_chain.own.eligible, 3);
+        assert_eq!(second.long_chain.own.extends, 1);
+        assert_eq!(second.long_chain.own.breaks, 1);
+        assert_eq!(second.long_chain.own.no_break_eligible, 2);
+        assert_eq!(second.long_chain.both.eligible, 3);
+        assert_eq!(second.long_chain.both.extends, 1);
+        assert_eq!(second.long_chain.both.breaks, 1);
+        assert_eq!(second.long_chain.both.no_break_eligible, 2);
+        assert_eq!(second.long_chain.both.no_break_extends, 1);
+
+        let mut pooled = first.clone();
+        pooled.add(&second);
+        assert_eq!(pooled.long_chain.own.eligible, 5);
+        assert_eq!(pooled.long_chain.own.extends, 2);
+        assert_eq!(pooled.long_chain.own.breaks, 1);
+        assert_eq!(pooled.long_chain.own.no_break_eligible, 4);
+        assert_eq!(pooled.long_chain.own.no_break_extends, 2);
+        assert_eq!(pooled.long_chain.both.eligible, 4);
+        assert_eq!(pooled.long_chain.both.extends, 2);
+        assert_eq!(pooled.long_chain.both.breaks, 1);
+        assert_eq!(pooled.long_chain.both.no_break_eligible, 3);
+        assert_eq!(pooled.long_chain.both.no_break_extends, 2);
+
+        let own_ratio =
+            pooled.long_chain.own.extends as f64 / pooled.long_chain.own.eligible as f64;
+        let averaged = (first.long_chain.own.extends as f64 / first.long_chain.own.eligible as f64
+            + second.long_chain.own.extends as f64 / second.long_chain.own.eligible as f64)
+            / 2.0;
+        assert!((own_ratio - 0.4).abs() < 1e-12);
+        assert!((averaged - own_ratio).abs() > 1e-3);
+    }
+
+    #[test]
+    fn long_chain_json_round_trip_and_backward_defaults() {
+        let mut composition = SideComposition::default();
+        composition.record_long_chain(30, 30, true, false);
+        composition.record_long_chain(31, 29, false, false);
+        composition.record_long_chain(30, 30, false, true);
+        let json = serde_json::to_value(&composition).unwrap();
+        assert_eq!(json["long_chain"]["both"]["eligible"], 2);
+        assert_eq!(json["long_chain"]["both"]["extends"], 1);
+        assert_eq!(json["long_chain"]["both"]["breaks"], 1);
+        assert_eq!(json["long_chain"]["both"]["no_break_eligible"], 1);
+        assert_eq!(json["long_chain"]["both"]["no_break_extends"], 1);
+        assert_eq!(json["long_chain"]["own"]["eligible"], 3);
+        assert_eq!(json["long_chain"]["own"]["extends"], 1);
+        assert_eq!(json["long_chain"]["own"]["breaks"], 1);
+        assert_eq!(json["long_chain"]["own"]["no_break_eligible"], 2);
+        assert_eq!(json["long_chain"]["own"]["no_break_extends"], 1);
+
+        let round_trip: SideComposition = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(round_trip, composition);
+
+        let mut old = json.clone();
+        old.as_object_mut().unwrap().remove("long_chain");
+        let old_decoded: SideComposition = serde_json::from_value(old).unwrap();
+        assert_eq!(old_decoded.long_chain, LongChainComposition::default());
+        assert_eq!(old_decoded.placements, composition.placements);
+        assert_eq!(old_decoded.clears, composition.clears);
+
+        let mut partial = json.clone();
+        partial["long_chain"] = serde_json::json!({"both": {"eligible": 7}});
+        let partial_decoded: SideComposition = serde_json::from_value(partial).unwrap();
+        assert_eq!(partial_decoded.long_chain.both.eligible, 7);
+        assert_eq!(
+            partial_decoded.long_chain.both,
+            LongChainCounts {
+                eligible: 7,
+                ..LongChainCounts::default()
+            }
+        );
+        assert_eq!(partial_decoded.long_chain.own, LongChainCounts::default());
     }
 
     #[test]
