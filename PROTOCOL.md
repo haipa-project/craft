@@ -4,15 +4,15 @@ This document defines every wire contract used by `haipa-craft`. Both protocols 
 
 ## Versioning
 
-Engine protocol: name `haipa-engine`, version `4`.
+Engine protocol: name `haipa-engine`, version `5`.
 
 Connect protocol: name `haipa-connect`, version `1`. The connect wire has no separate protocol-name field; only its numeric `version` field is exchanged.
 
 The engine handshake exchanges protocol name and version. In connect, `probe` responses and `hello` requests/responses carry the numeric version. A peer accepts only an exact name, where present, and version match. Adding optional request or response fields is backward compatible inside a version when the receiver treats them as optional. Removing a field, changing a field's meaning or type, changing limits, coordinate conventions, or ordering guarantees requires a version bump.
 
-Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message. This client and engine implement only `haipa-engine` version 4; version 1, version 2, and version 3 handshakes are rejected with `unsupported_version`.
+Both peers reject mismatches before doing any work: the engine checks the handshake name and version before validating the rest of the handshake, and connect peers check the numeric version before deserializing the remaining payload fields. Mismatches report the expected and received versions in the error message. This client and engine implement only `haipa-engine` version 5; version 1, version 2, version 3, and version 4 handshakes are rejected with `unsupported_version`.
 
-## Engine protocol (`haipa-engine` v4)
+## Engine protocol (`haipa-engine` v5)
 
 `haipa-craft` spawns a compiled `haipa_engine` binary and talks to its stdin and stdout. The engine reserves stdout for protocol frames and writes diagnostics to stderr.
 
@@ -25,7 +25,7 @@ Envelope:
 Request:
 
 ```json
-{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 4}}
+{"command": "handshake", "data": {"protocol": "haipa-engine", "version": 5}}
 ```
 
 Success response:
@@ -47,7 +47,7 @@ Every request carries a string `command` and an object `data`. Responses contain
 Request data:
 
 ```json
-{"protocol": "haipa-engine", "version": 4}
+{"protocol": "haipa-engine", "version": 5}
 ```
 
 `version` must be a JSON integer.
@@ -57,7 +57,7 @@ Response data:
 ```json
 {
   "protocol": "haipa-engine",
-  "version": 4,
+  "version": 5,
   "engine": {"name": "haipa-engine", "version": "0.1.0"},
   "platforms": [
     {
@@ -81,7 +81,7 @@ The handshake must be the first request. A successful handshake can happen only 
 
 ### `configure`
 
-A connection serves one engine seat configured for one match: a theta, search budget, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. To run two seats, open two connections.
+A connection serves one engine seat configured for one match: a theta, search budget, and platform-specific search state (such as the io bag tracker and the seat's transposition cache). `configure` sets that seat and persists across moves to reproduce the engine state of a match seat. Calling `configure` again replaces the previous seat and resets its engine state, so a worker can reuse the connection for the next match. For `io`, `configure` also resets the engine's internal cumulative garbage-sent counter; a mid-game configure or engine reload loses it (a live-only caveat; match simulation configures once per match). To run two seats, open two connections.
 
 Request data:
 
@@ -169,10 +169,12 @@ Coordinates: board width is 10. `board` is an array of row masks from row 0 upwa
 `io`:
 
 ```json
-{"combo": 0, "b2b": 0, "garbage": [{"amount": 2, "delay": 1}], "multiplier": 1.0, "garbage_height": 0}
+{"combo": 0, "b2b": 0, "garbage": [{"amount": 2, "delay": 1}], "multiplier": 1.0, "garbage_height": 0, "opener_remaining": 14}
 ```
 
-`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the effective attack multiplier for the current piece, including io margin time (the configured base multiplier plus `0.002` per piece above 720). `garbage_height` is an optional JSON integer in 0..=24: the number of contiguous garbage rows at the bottom of the board, used by the io garbage-clear bonus; omitted means `0`.
+`b2b` is the io b2b chain counter. `garbage` is the ordered garbage queue, front first, at most 16 entries; each entry's `amount` and `delay` are JSON integers in 0..=255. `multiplier` is a finite positive JSON number: the effective attack multiplier for the current piece, including io margin time (the configured base multiplier plus `0.002` per piece above 720). `garbage_height` is an optional JSON integer in 0..=24: the number of contiguous garbage rows at the bottom of the board, used by the io garbage-clear bonus; omitted means `0`. `opener_remaining` is a required JSON integer in 0..=14: the number of own placements remaining before the current placement (14 at match start, decremented after every own placement including zero-line, 0 when the opener phase is off or exhausted). It is not a phase flag. Both own state and `opponent.state` must carry it; missing, non-integer, negative, or greater-than-14 values return `invalid_state` with no silent default.
+
+The standard S2 opener exchange is applied per placement in packet order (Surge segments, main attack, all-clear). With `R = opener_remaining` before the placement, `S` the cumulative garbage actually sent so far, and `P` the sum of all pending queue amounts, each packet `a` uses `gate = R > 0 && P >= S`, cancels up to `a + (gate ? a : 0)` pending rows (integer rows only, zero-skipping queue reduction), sends the leftover `a - cancelled`, adds that leftover to `S`, and stops processing further packets when the leftover is nonzero (later packets are sent unchanged and do not update `S`). The engine and `haipa-craft` each track the internal sent counter from the moves; it is not a protocol field.
 
 `allow_stall` is an optional JSON boolean, default `true`. When `false`, the engine must return a placement or `move: null`, never a stall response. When `true`, the engine may return a stall response instead of a placement.
 

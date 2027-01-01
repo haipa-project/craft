@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn handshake_errors_report_binary_path_and_engine_error_code() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 4, received 1\"}}'",
+            "printf '%s\\n' '{\"error\":{\"code\":\"unsupported_version\",\"message\":\"expected version 5, received 1\"}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn handshake_rejects_mismatched_board_width() {
         let (_dir, path) = script_engine(
-            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":4,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
+            "printf '%s\\n' '{\"data\":{\"protocol\":\"haipa-engine\",\"version\":5,\"engine\":{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"},\"platforms\":[{\"name\":\"toj\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":9,\"topout_height\":20},{\"name\":\"botris\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null},{\"name\":\"io\",\"theta_dim\":1,\"default_theta\":[0.0],\"board_width\":10,\"topout_height\":null}]}}'",
         );
         let error = EngineClient::spawn(&path).err().expect("spawn must fail");
         let rendered = format!("{error:#}");

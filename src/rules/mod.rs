@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             IoRules::engine_state(&IoBattle::default()),
-            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0, "garbage_height": 0})
+            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0, "garbage_height": 0, "opener_remaining": 14})
         );
     }
 

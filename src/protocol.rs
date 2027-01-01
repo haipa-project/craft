@@ -5,7 +5,7 @@ use crate::platform::Platform;
 use crate::rules::{Piece, Spin};
 
 pub const PROTOCOL_NAME: &str = "haipa-engine";
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const BOARD_WIDTH: usize = 10;
 pub const BOARD_HEIGHT: usize = 40;
 const MAX_SPAWN_Y: usize = 22;
@@ -122,6 +122,7 @@ pub struct IoMoveState {
     pub garbage: Vec<IoGarbage>,
     pub multiplier: f64,
     pub garbage_height: u8,
+    pub opener_remaining: u8,
 }
 
 fn default_allow_stall() -> bool {

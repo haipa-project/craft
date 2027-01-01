@@ -3449,7 +3449,7 @@ mod tests {
             "[{{\"name\":\"toj\",\"theta_dim\":{dim},\"default_theta\":{defaults},\"board_width\":10,\"topout_height\":20}},{{\"name\":\"botris\",\"theta_dim\":{dim},\"default_theta\":{defaults},\"board_width\":10,\"topout_height\":null}},{{\"name\":\"io\",\"theta_dim\":{dim},\"default_theta\":{defaults},\"board_width\":10,\"topout_height\":null}}]"
         );
         let handshake = format!(
-            "{{\"data\":{{\"protocol\":\"haipa-engine\",\"version\":4,\"engine\":{{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"}},\"platforms\":{platforms}}}}}"
+            "{{\"data\":{{\"protocol\":\"haipa-engine\",\"version\":5,\"engine\":{{\"name\":\"haipa-engine\",\"version\":\"0.1.0\"}},\"platforms\":{platforms}}}}}"
         );
         std::fs::write(
             &path,

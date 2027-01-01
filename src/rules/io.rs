@@ -141,7 +141,7 @@ impl IoGarbageQueue {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IoBattle {
     pub combo: i32,
     pub b2b: i32,
@@ -150,6 +150,24 @@ pub struct IoBattle {
     pub pieces: usize,
     pub raw_attack: u64,
     pub garbage_height: i32,
+    pub opener_remaining: u8,
+    pub garbage_sent: u64,
+}
+
+impl Default for IoBattle {
+    fn default() -> Self {
+        Self {
+            combo: 0,
+            b2b: 0,
+            under_attack: IoGarbageQueue::default(),
+            rules: IoConfig::default(),
+            pieces: 0,
+            raw_attack: 0,
+            garbage_height: 0,
+            opener_remaining: 14,
+            garbage_sent: 0,
+        }
+    }
 }
 
 pub const MARGIN_TIME_PIECES: usize = 720;
@@ -351,6 +369,17 @@ pub fn cancel(battle: &mut IoBattle, value: u64) -> u64 {
     }
 }
 
+pub fn exchange_packet(battle: &mut IoBattle, value: u64) -> u64 {
+    let pending = battle.under_attack.sum();
+    let gate = battle.opener_remaining > 0 && pending as u64 >= battle.garbage_sent;
+    let bonus = if gate { value } else { 0 };
+    let rows = (pending as u64).min(value.saturating_add(bonus));
+    battle.under_attack.reduce(rows as i32);
+    let sent = value.saturating_sub(rows);
+    battle.garbage_sent = battle.garbage_sent.saturating_add(sent);
+    sent
+}
+
 pub fn rise(battle: &mut IoBattle) -> i32 {
     let cap = battle.rules.garbage_cap;
     battle.under_attack.take_damage(cap)
@@ -427,14 +456,24 @@ pub fn resolve_turn(
     let mut outgoing_packets = [0u64; 4];
     let mut outgoing_count = 0usize;
     let mut outgoing = 0u64;
+    let mut stopped = false;
     for &packet in result.packets.iter().take(result.packet_count) {
-        let net = cancel(battle, packet);
+        let net = if stopped {
+            packet
+        } else {
+            let sent = exchange_packet(battle, packet);
+            if sent > 0 {
+                stopped = true;
+            }
+            sent
+        };
         if net > 0 {
             outgoing_packets[outgoing_count] = net;
             outgoing_count += 1;
             outgoing += net;
         }
     }
+    battle.opener_remaining = battle.opener_remaining.saturating_sub(1);
     let dead = !apply_garbage(battle, board, clear, garbage_rng);
     TurnOutcome {
         attack: result.value,
@@ -463,6 +502,7 @@ pub fn engine_state(battle: &IoBattle) -> Value {
         "garbage": battle.under_attack.as_slice(),
         "multiplier": attack_multiplier(battle.rules.multiplier, battle.pieces.saturating_add(1)),
         "garbage_height": battle.garbage_height.clamp(0, 24),
+        "opener_remaining": battle.opener_remaining,
     })
 }
 
@@ -908,9 +948,78 @@ mod tests {
     }
 
     #[test]
+    fn opener_remaining_defaults_and_decrements() {
+        let mut battle = IoBattle::default();
+        assert_eq!(battle.opener_remaining, 14);
+        assert_eq!(battle.garbage_sent, 0);
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        for expected in (0..14).rev() {
+            assert_eq!(battle.opener_remaining, expected + 1);
+            resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
+        }
+        assert_eq!(battle.opener_remaining, 0);
+        resolve_turn(&mut battle, &mut board, 0, 0, Spin::None, false, &mut rng);
+        assert_eq!(battle.opener_remaining, 0);
+    }
+
+    #[test]
+    fn opener_exchange_matches_official_probes() {
+        let mut battle = IoBattle::default();
+        receive(&mut battle, 4);
+        assert_eq!(exchange_packet(&mut battle, 3), 0);
+        assert_eq!(exchange_packet(&mut battle, 5), 5);
+        assert_eq!(battle.garbage_sent, 5);
+        assert!(battle.under_attack.empty());
+
+        let mut battle = IoBattle::default();
+        receive(&mut battle, 4);
+        battle.garbage_sent = 10;
+        assert_eq!(exchange_packet(&mut battle, 3), 0);
+        assert_eq!(exchange_packet(&mut battle, 5), 4);
+        assert_eq!(battle.garbage_sent, 14);
+        assert!(battle.under_attack.empty());
+
+        let mut battle = IoBattle::default();
+        receive(&mut battle, 4);
+        assert_eq!(exchange_packet(&mut battle, 5), 1);
+        assert_eq!(battle.garbage_sent, 1);
+        assert!(battle.under_attack.empty());
+
+        let mut battle = IoBattle::default();
+        receive(&mut battle, 1);
+        assert_eq!(exchange_packet(&mut battle, 2), 1);
+        assert_eq!(battle.garbage_sent, 1);
+
+        let mut battle = IoBattle::default();
+        assert_eq!(exchange_packet(&mut battle, 1), 1);
+        assert_eq!(battle.garbage_sent, 1);
+    }
+
+    #[test]
+    fn resolve_turn_stops_packets_after_opener_leftover() {
+        let mut battle = IoBattle {
+            b2b: 9,
+            ..Default::default()
+        };
+        receive(&mut battle, 4);
+        let mut board = Board::new();
+        let mut rng = rng::Mt19937_64::new(42);
+        let outcome = resolve_turn(&mut battle, &mut board, 3, 0, Spin::None, false, &mut rng);
+        assert_eq!(outcome.attack, 10);
+        assert_eq!(outcome.outgoing, 7);
+        assert_eq!(outcome.outgoing_count, 3);
+        assert_eq!(&outcome.outgoing_packets[..3], &[3, 2, 2]);
+        assert_eq!(battle.garbage_sent, 3);
+        assert_eq!(battle.opener_remaining, 13);
+        assert!(battle.under_attack.empty());
+    }
+
+    #[test]
     fn resolve_turn_cancels_surge_packets_separately() {
         let mut battle = IoBattle {
             b2b: 9,
+            opener_remaining: 0,
             ..Default::default()
         };
         battle.under_attack.push(garbage(4, 0));
@@ -1325,7 +1434,10 @@ mod tests {
 
     #[test]
     fn resolve_turn_quad_cancels_queue_before_rising() {
-        let mut battle = IoBattle::default();
+        let mut battle = IoBattle {
+            opener_remaining: 0,
+            ..Default::default()
+        };
         receive(&mut battle, 2);
         receive(&mut battle, 3);
         let mut board = Board::new();
@@ -1526,7 +1638,7 @@ mod tests {
         let mut battle = IoBattle::default();
         assert_eq!(
             engine_state(&battle),
-            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0, "garbage_height": 0})
+            json!({"combo": 0, "b2b": 0, "garbage": [], "multiplier": 1.0, "garbage_height": 0, "opener_remaining": 14})
         );
         assert_eq!(display_counters(&battle), (0, 0, 0));
         attack(&mut battle, 4, Spin::None, false);
@@ -1542,6 +1654,7 @@ mod tests {
                 "garbage": [{"amount": 0, "delay": 1}, {"amount": 2, "delay": 1}],
                 "multiplier": 1.5,
                 "garbage_height": 2,
+                "opener_remaining": 14,
             })
         );
         battle.garbage_height = 40;
